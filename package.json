@@ -1,0 +1,33 @@
+{
+  "name": "secret-santa",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c blue,green \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "build": "npm run build --prefix client && npm run build --prefix server",
+    "start": "npm start --prefix server",
+    "test": "npm test --prefix server && npm test --prefix client",
+    "lint": "npm run lint --prefix server && npm run lint --prefix client",
+    "typecheck": "npm run typecheck --prefix server && npm run typecheck --prefix client",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "version": "1.0.0",
+  "description": "Secret Santa web app: create rooms, add participants, run a randomized draw, and send private email notifications with each person's match.",
+  "main": "index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lop223/secret-santa.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/lop223/secret-santa/issues"
+  },
+  "homepage": "https://github.com/lop223/secret-santa#readme",
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prettier": "3.10.3"
+  }
+}
