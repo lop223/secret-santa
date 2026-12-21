@@ -1,0 +1,4 @@
+{
+  "*.{ts,tsx}": ["npx eslint --fix --max-warnings=0", "npx prettier --write"],
+  "*.{css,json}": ["npx prettier --write"]
+}

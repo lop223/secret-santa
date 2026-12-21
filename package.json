@@ -9,7 +9,8 @@
     "lint": "npm run lint --prefix server && npm run lint --prefix client",
     "typecheck": "npm run typecheck --prefix server && npm run typecheck --prefix client",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "prepare": "husky"
   },
   "version": "1.0.0",
   "description": "Secret Santa web app: create rooms, add participants, run a randomized draw, and send private email notifications with each person's match.",
@@ -28,6 +29,8 @@
   "homepage": "https://github.com/lop223/secret-santa#readme",
   "devDependencies": {
     "concurrently": "^10.1.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
     "prettier": "3.10.3"
   }
 }
