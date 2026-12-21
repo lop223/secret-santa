@@ -1,6 +1,8 @@
-import express from 'express';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AppError } from './lib/errors.js';
+import { roomsRouter } from './routes/rooms.routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,9 +15,34 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'secret-santa-api' });
 });
 
+// Маршрути кімнат і учасників
+app.use('/api/rooms', roomsRouter);
+
 // 404 для неіснуючих API-маршрутів
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });
+});
+
+// Глобальний обробник помилок
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  void _next;
+
+  if (err instanceof AppError) {
+    res.status(err.statusCode).json({
+      error: err.message,
+      ...(err.details ? { details: err.details } : {}),
+    });
+    return;
+  }
+
+  // Fallback для race condition унікального індексу Prisma (P2002)
+  if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'P2002') {
+    res.status(409).json({ error: 'Запис із такими унікальними даними вже існує' });
+    return;
+  }
+
+  console.error(err);
+  res.status(500).json({ error: 'Внутрішня помилка сервера' });
 });
 
 // Роздача зібраного React-додатку в production
