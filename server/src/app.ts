@@ -1,11 +1,14 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError } from './lib/errors.js';
+import { ensureUploadsDir } from './lib/uploads.js';
 import { assignmentsRouter } from './routes/assignments.routes.js';
 import { authRouter } from './routes/auth.routes.js';
 import { roomsRouter } from './routes/rooms.routes.js';
+import { uploadsRouter } from './routes/uploads.routes.js';
 import { DrawError } from './services/draw.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,6 +18,9 @@ export const app = express();
 app.use(express.json());
 app.use(cookieParser());
 
+// Роздача завантажених зображень
+app.use('/uploads', express.static(ensureUploadsDir()));
+
 // Healthcheck endpoint
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'secret-santa-api' });
@@ -22,6 +28,7 @@ app.get('/api/health', (_req, res) => {
 
 // API маршрути
 app.use('/api/auth', authRouter);
+app.use('/api/rooms', uploadsRouter);
 app.use('/api/rooms', roomsRouter);
 app.use('/api/assignments', assignmentsRouter);
 
@@ -39,6 +46,15 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
       error: err.message,
       ...(err.details ? { details: err.details } : {}),
     });
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({ error: 'Розмір файлу перевищує допустимий ліміт (макс. 5 МБ)' });
+      return;
+    }
+    res.status(400).json({ error: 'Помилка завантаження файлу' });
     return;
   }
 
