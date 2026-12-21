@@ -1,21 +1,26 @@
 import { render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
 import { App } from './App';
 
-describe('App', () => {
-  beforeEach(() => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        json: async () => ({ status: 'ok' }),
-      }),
+describe('App routing', () => {
+  it('renders CreateRoomPage on root route', () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
     );
+
+    expect(screen.getByRole('heading', { name: 'Створити кімнату' })).toBeInTheDocument();
   });
 
-  it('renders heading and fetches API status', async () => {
-    render(<App />);
+  it('renders NotFoundPage for unknown route', () => {
+    render(
+      <MemoryRouter initialEntries={['/unknown-page']}>
+        <App />
+      </MemoryRouter>,
+    );
 
-    expect(screen.getByRole('heading', { name: 'Таємний Санта' })).toBeInTheDocument();
-    expect(await screen.findByText(/Статус API: ok/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Сторінку не знайдено' })).toBeInTheDocument();
   });
 });
