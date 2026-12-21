@@ -1,10 +1,19 @@
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as authApi from './api/auth';
 import { App } from './App';
 
 describe('App routing', () => {
-  it('renders header navigation and CreateRoomPage on root route', () => {
+  beforeEach(() => {
+    vi.spyOn(authApi, 'getMe').mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders header navigation and CreateRoomPage on root route', async () => {
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
@@ -12,26 +21,30 @@ describe('App routing', () => {
     );
 
     expect(screen.getByRole('navigation', { name: 'Головна навігація' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Створити кімнату' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Створити кімнату' })).toBeInTheDocument();
   });
 
-  it('renders placeholder pages for new navigation routes', () => {
+  it('redirects unauthenticated user from /rooms to /login', async () => {
     render(
       <MemoryRouter initialEntries={['/rooms']}>
         <App />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('heading', { name: 'Кімнати' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Вхід у «Таємний Санта»' }),
+    ).toBeInTheDocument();
   });
 
-  it('renders NotFoundPage for unknown route', () => {
+  it('renders NotFoundPage for unknown route', async () => {
     render(
       <MemoryRouter initialEntries={['/unknown-page']}>
         <App />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('heading', { name: 'Сторінку не знайдено' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Сторінку не знайдено' }),
+    ).toBeInTheDocument();
   });
 });
