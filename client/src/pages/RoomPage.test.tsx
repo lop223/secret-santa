@@ -96,7 +96,7 @@ describe('RoomPage', () => {
 
     // Валідація порожньої форми
     await user.click(screen.getByRole('button', { name: 'Додати учасника' }));
-    expect(await screen.findByText('Імʼя учасника є обовʼязковим')).toBeInTheDocument();
+    expect(await screen.findByText(`Ім'я учасника є обов'язковим!`)).toBeInTheDocument();
     expect(addSpy).not.toHaveBeenCalled();
 
     // Додавання 3-го учасника
