@@ -8,30 +8,74 @@ datasource db {
   provider = "sqlite"
 }
 
+enum RoomStatus {
+  DRAFT
+  OPEN
+  DRAWN
+}
+
+enum ParticipantStatus {
+  PENDING
+  CONFIRMED
+}
+
+model User {
+  id           String        @id @default(uuid())
+  email        String        @unique
+  createdAt    DateTime      @default(now())
+  rooms        Room[]        @relation("RoomAdmin")
+  participants Participant[]
+}
+
+model AuthCode {
+  id        String    @id @default(uuid())
+  email     String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int       @default(0)
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([email, createdAt])
+}
+
 model Room {
   id           String        @id @default(uuid())
   name         String
   budget       String?
+  imageUrl     String?
+  status       RoomStatus    @default(DRAFT)
+  adminId      String?
+  admin        User?         @relation("RoomAdmin", fields: [adminId], references: [id], onDelete: Cascade)
   adminToken   String        @unique @default(uuid())
   isDrawn      Boolean       @default(false)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   participants Participant[]
+
+  @@index([adminId])
 }
 
 model Participant {
-  id            String       @id @default(uuid())
+  id            String            @id @default(uuid())
   roomId        String
-  room          Room         @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  room          Room              @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId        String?
+  user          User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
   name          String
   email         String
+  imageUrl      String?
   wishlist      String?
-  personalToken String       @unique @default(uuid())
-  assignedToId  String?      @unique
-  assignedTo    Participant? @relation("SantaAssignment", fields: [assignedToId], references: [id], onDelete: SetNull)
-  assignedFrom  Participant? @relation("SantaAssignment")
-  createdAt     DateTime     @default(now())
+  status        ParticipantStatus @default(PENDING)
+  confirmedAt   DateTime?
+  inviteToken   String            @unique @default(uuid())
+  personalToken String            @unique @default(uuid())
+  assignedToId  String?           @unique
+  assignedTo    Participant?      @relation("SantaAssignment", fields: [assignedToId], references: [id], onDelete: SetNull)
+  assignedFrom  Participant?      @relation("SantaAssignment")
+  createdAt     DateTime          @default(now())
 
   @@unique([roomId, email])
   @@index([roomId])
+  @@index([userId])
 }
