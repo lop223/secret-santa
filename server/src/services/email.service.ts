@@ -1,17 +1,6 @@
 import 'dotenv/config';
 import { createTransport, type SendMailOptions } from 'nodemailer';
 
-/** @deprecated Буде видалено після переходу на нове API в Issue #14 */
-export interface SantaAssignmentEmailPayload {
-  roomName: string;
-  budget?: string | null;
-  giverName: string;
-  giverEmail: string;
-  receiverName: string;
-  receiverWishlist?: string | null;
-  personalToken: string;
-}
-
 export interface RoomInvitationEmailPayload {
   roomName: string;
   budget?: string | null;
@@ -215,86 +204,6 @@ export function buildDrawReadyEmail(payload: DrawReadyEmailPayload, appBaseUrl: 
   return { subject, text, html, assignmentUrl };
 }
 
-/** @deprecated Буде видалено після переходу на нове API в Issue #14 */
-export function buildSantaAssignmentEmail(
-  payload: SantaAssignmentEmailPayload,
-  appBaseUrl: string,
-) {
-  const revealUrl = `${normalizeBaseUrl(appBaseUrl)}/my-santa/${payload.personalToken}`;
-
-  const subject = `Таємний Санта: твій підопічний у кімнаті «${payload.roomName}»`;
-
-  const budgetText = payload.budget ? `Бюджет подарунка: ${payload.budget}\n` : '';
-  const wishlistText = payload.receiverWishlist
-    ? `Побажання: ${payload.receiverWishlist}`
-    : 'Побажання: не вказані';
-
-  const text = [
-    `Привіт, ${payload.giverName}!`,
-    '',
-    `Жеребкування у кімнаті «${payload.roomName}» завершено.`,
-    budgetText ? budgetText.trimEnd() : null,
-    '',
-    `Ти — Таємний Санта для: ${payload.receiverName}`,
-    wishlistText,
-    '',
-    `Переглянути деталі на сайті можна за твоїм персональним посиланням:`,
-    revealUrl,
-    '',
-    'Нікому не показуй цей лист, щоб зберегти інтригу!',
-  ]
-    .filter((line): line is string => line !== null)
-    .join('\n');
-
-  const safeRoomName = escapeHtml(payload.roomName);
-  const safeGiverName = escapeHtml(payload.giverName);
-  const safeReceiverName = escapeHtml(payload.receiverName);
-  const safeBudget = payload.budget ? escapeHtml(payload.budget) : null;
-  const safeWishlist = payload.receiverWishlist
-    ? escapeHtml(payload.receiverWishlist).replaceAll('\n', '<br />')
-    : null;
-  const safeRevealUrl = escapeHtml(revealUrl);
-
-  const html = renderEmailShell(
-    subject,
-    `
-      <p style="margin:0 0 12px;font-size:16px;line-height:1.5;">
-        Привіт, <strong>${safeGiverName}</strong>!
-      </p>
-      <p style="margin:0 0 16px;font-size:15px;line-height:1.5;">
-        Жеребкування у кімнаті <strong>«${safeRoomName}»</strong> успішно відбулося.
-      </p>
-      ${
-        safeBudget
-          ? `<p style="margin:0 0 16px;font-size:14px;color:#4b5563;"><strong>Бюджет подарунка:</strong> ${safeBudget}</p>`
-          : ''
-      }
-      <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:16px;margin:0 0 20px;">
-        <p style="margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:0.5px;color:#991b1b;">
-          Твій підопічний
-        </p>
-        <p style="margin:0 0 10px;font-size:20px;font-weight:bold;color:#111827;">
-          ${safeReceiverName}
-        </p>
-        <p style="margin:0;font-size:14px;line-height:1.5;color:#374151;">
-          <strong>Побажання:</strong> ${safeWishlist ?? '<em>не вказані</em>'}
-        </p>
-      </div>
-      <p style="margin:0 0 20px;">
-        <a href="${safeRevealUrl}" style="display:inline-block;background:#b91c1c;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold;font-size:14px;">
-          Відкрити сторінку результату
-        </a>
-      </p>
-      <p style="margin:0;font-size:12px;color:#6b7280;line-height:1.5;">
-        Або скопіюй посилання вручну: <a href="${safeRevealUrl}" style="color:#b91c1c;">${safeRevealUrl}</a><br />
-        Тримай цей лист у таємниці, щоб не зіпсувати сюрприз!
-      </p>
-    `,
-  );
-
-  return { subject, text, html, revealUrl };
-}
-
 export class EmailService {
   private readonly transport: EmailTransport;
   private readonly from: string;
@@ -356,25 +265,6 @@ export class EmailService {
     if (this.logPreview) {
       console.info(
         `[DEV DRAW] To: ${payload.participantEmail} | Room: ${payload.roomName} | Link: ${assignmentUrl}`,
-      );
-    }
-  }
-
-  /** @deprecated Буде видалено після переходу на нове API в Issue #14 */
-  async sendSantaAssignment(payload: SantaAssignmentEmailPayload): Promise<void> {
-    const { subject, text, html, revealUrl } = buildSantaAssignmentEmail(payload, this.appBaseUrl);
-
-    await this.transport.sendMail({
-      from: this.from,
-      to: payload.giverEmail,
-      subject,
-      text,
-      html,
-    });
-
-    if (this.logPreview) {
-      console.info(
-        `[DEV EMAIL] To: ${payload.giverEmail} | Receiver: ${payload.receiverName} | Link: ${revealUrl}`,
       );
     }
   }

@@ -1,33 +1,16 @@
 import request from 'supertest';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../app.js';
+import { RoomStatus } from '../generated/prisma/client.js';
 import { prisma } from '../lib/prisma.js';
 import { emailService } from '../services/email.service.js';
+import { loginAs } from '../test/authHelper.js';
 
-async function createRoomWithParticipants(count: number) {
-  const roomRes = await request(app).post('/api/rooms').send({
-    name: 'Новорічний Офіс',
-    budget: '700 грн',
-  });
-  const { id: roomId, adminToken } = roomRes.body as { id: string; adminToken: string };
-
-  for (let i = 1; i <= count; i++) {
-    await request(app)
-      .post(`/api/rooms/${roomId}/participants`)
-      .set('x-admin-token', adminToken)
-      .send({
-        name: `Учасник ${i}`,
-        email: `user${i}@example.com`,
-        wishlist: `Подарунок ${i}`,
-      });
-  }
-
-  return { roomId, adminToken };
-}
-
-describe('Draw & Assignments API', () => {
+describe('Draw & My Assignments API (v2)', () => {
   beforeEach(async () => {
+    await prisma.authCode.deleteMany();
     await prisma.room.deleteMany();
+    await prisma.user.deleteMany();
   });
 
   afterEach(() => {
@@ -38,154 +21,106 @@ describe('Draw & Assignments API', () => {
     await prisma.$disconnect();
   });
 
-  describe('POST /api/rooms/:id/draw', () => {
-    it('requires valid admin token (401 / 403)', async () => {
-      const { roomId } = await createRoomWithParticipants(3);
+  it('blocks draw while room is DRAFT or while any participant is PENDING', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
+    const { agent: u1Agent } = await loginAs('u1@example.com');
+    const { agent: u2Agent } = await loginAs('u2@example.com');
 
-      const noToken = await request(app).post(`/api/rooms/${roomId}/draw`);
-      expect(noToken.status).toBe(401);
+    const room = (await adminAgent.post('/api/rooms').send({ name: 'Офіс' })).body;
 
-      const badToken = await request(app)
-        .post(`/api/rooms/${roomId}/draw`)
-        .set('x-admin-token', 'wrong-token');
-      expect(badToken.status).toBe(403);
-    });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Олег', email: 'u1@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Анна', email: 'u2@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Іван', email: 'u3@example.com' });
 
-    it('returns 400 when fewer than 3 participants and keeps isDrawn false', async () => {
-      const { roomId, adminToken } = await createRoomWithParticipants(2);
-      const sendSpy = vi.spyOn(emailService, 'sendSantaAssignment').mockResolvedValue();
+    // У статусі DRAFT запуск заборонено
+    const drawDraft = await adminAgent.post(`/api/rooms/${room.id}/draw`);
+    expect(drawDraft.status).toBe(409);
 
-      const res = await request(app)
-        .post(`/api/rooms/${roomId}/draw`)
-        .set('x-admin-token', adminToken);
+    vi.spyOn(emailService, 'sendRoomInvitation').mockResolvedValue();
+    await adminAgent.post(`/api/rooms/${room.id}/publish`);
 
-      expect(res.status).toBe(400);
-      expect(sendSpy).not.toHaveBeenCalled();
+    // Лише 2 з 3 підтвердили — запуск заборонено
+    await u1Agent.patch(`/api/rooms/${room.id}/my-participation`).send({ wishlist: 'Чай' });
+    await u2Agent.patch(`/api/rooms/${room.id}/my-participation`).send({ wishlist: 'Кава' });
 
-      // Перевіряємо, що транзакція відкотилася і кімната не заблокована
-      const roomInDb = await prisma.room.findUniqueOrThrow({ where: { id: roomId } });
-      expect(roomInDb.isDrawn).toBe(false);
-    });
-
-    it('draws pairs atomically, sends emails, hides pairs from response, and blocks re-draw', async () => {
-      const { roomId, adminToken } = await createRoomWithParticipants(4);
-      const sendSpy = vi.spyOn(emailService, 'sendSantaAssignment').mockResolvedValue();
-
-      const drawRes = await request(app)
-        .post(`/api/rooms/${roomId}/draw`)
-        .set('x-admin-token', adminToken);
-
-      expect(drawRes.status).toBe(200);
-      expect(drawRes.body).toEqual({
-        isDrawn: true,
-        totalParticipants: 4,
-        emailsSent: 4,
-        emailsFailed: 0,
-      });
-
-      // У відповіді на /draw не повинно бути жодних імен, пошт чи токенів
-      const serialized = JSON.stringify(drawRes.body);
-      expect(serialized).not.toContain('Учасник');
-      expect(serialized).not.toContain('@example.com');
-
-      expect(sendSpy).toHaveBeenCalledTimes(4);
-
-      // Перевірка стану в БД: ніхто не випав сам собі, кожен отримав 1 раз
-      const participants = await prisma.participant.findMany({ where: { roomId } });
-      const assignedIds = new Set(participants.map((p) => p.assignedToId));
-      expect(assignedIds.size).toBe(4);
-      expect(assignedIds.has(null)).toBe(false);
-      for (const p of participants) {
-        expect(p.assignedToId).not.toBe(p.id);
-      }
-
-      // Адмін GET /api/rooms/:id все ще не бачить assignedToId та personalToken
-      const roomGetRes = await request(app)
-        .get(`/api/rooms/${roomId}`)
-        .set('x-admin-token', adminToken);
-
-      expect(roomGetRes.status).toBe(200);
-      expect(roomGetRes.body.isDrawn).toBe(true);
-      for (const p of roomGetRes.body.participants) {
-        expect(p.assignedToId).toBeUndefined();
-        expect(p.personalToken).toBeUndefined();
-      }
-
-      // Повторний запуск жеребкування заборонений (409)
-      const secondDraw = await request(app)
-        .post(`/api/rooms/${roomId}/draw`)
-        .set('x-admin-token', adminToken);
-
-      expect(secondDraw.status).toBe(409);
-      expect(sendSpy).toHaveBeenCalledTimes(4);
-    });
-
-    it('reports partial email failures without rolling back the draw', async () => {
-      const { roomId, adminToken } = await createRoomWithParticipants(3);
-      vi.spyOn(emailService, 'sendSantaAssignment')
-        .mockResolvedValueOnce()
-        .mockRejectedValueOnce(new Error('SMTP temporary error'))
-        .mockResolvedValueOnce();
-
-      const drawRes = await request(app)
-        .post(`/api/rooms/${roomId}/draw`)
-        .set('x-admin-token', adminToken);
-
-      expect(drawRes.status).toBe(200);
-      expect(drawRes.body).toEqual({
-        isDrawn: true,
-        totalParticipants: 3,
-        emailsSent: 2,
-        emailsFailed: 1,
-      });
-
-      const roomInDb = await prisma.room.findUniqueOrThrow({ where: { id: roomId } });
-      expect(roomInDb.isDrawn).toBe(true);
-    });
+    const drawPending = await adminAgent.post(`/api/rooms/${room.id}/draw`);
+    expect(drawPending.status).toBe(409);
   });
 
-  describe('GET /api/assignments/:personalToken', () => {
-    it('returns 404 for unknown personalToken', async () => {
-      const res = await request(app).get('/api/assignments/non-existent-token');
+  it('draws pairs when all confirmed, sends link-only emails, and exposes personal assignments', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
+    const { agent: u1Agent } = await loginAs('u1@example.com');
+    const { agent: u2Agent } = await loginAs('u2@example.com');
+    const { agent: u3Agent } = await loginAs('u3@example.com');
 
-      expect(res.status).toBe(404);
+    const room = (await adminAgent.post('/api/rooms').send({ name: 'Святкова', budget: '500 грн' }))
+      .body;
+
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Олег', email: 'u1@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Анна', email: 'u2@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Іван', email: 'u3@example.com' });
+
+    vi.spyOn(emailService, 'sendRoomInvitation').mockResolvedValue();
+    await adminAgent.post(`/api/rooms/${room.id}/publish`);
+
+    await u1Agent.patch(`/api/rooms/${room.id}/my-participation`).send({ wishlist: 'Книга' });
+    await u2Agent.patch(`/api/rooms/${room.id}/my-participation`).send({ wishlist: 'Плед' });
+    await u3Agent.patch(`/api/rooms/${room.id}/my-participation`).send({ wishlist: 'Шкарпетки' });
+
+    const drawEmailSpy = vi.spyOn(emailService, 'sendDrawReadyNotification').mockResolvedValue();
+
+    const drawRes = await adminAgent.post(`/api/rooms/${room.id}/draw`);
+    expect(drawRes.status).toBe(200);
+    expect(drawRes.body).toEqual({
+      status: RoomStatus.DRAWN,
+      totalParticipants: 3,
+      emailsSent: 3,
+      emailsFailed: 0,
     });
+    expect(drawEmailSpy).toHaveBeenCalledTimes(3);
 
-    it('returns 409 when draw has not been executed yet', async () => {
-      const { roomId } = await createRoomWithParticipants(3);
-      const participant = await prisma.participant.findFirstOrThrow({ where: { roomId } });
+    // Повторний розподіл заборонений
+    const reDraw = await adminAgent.post(`/api/rooms/${room.id}/draw`);
+    expect(reDraw.status).toBe(409);
 
-      const res = await request(app).get(`/api/assignments/${participant.personalToken}`);
+    // Адмін, який не є учасником, отримує порожній список /api/assignments
+    const adminAssignments = await adminAgent.get('/api/assignments');
+    expect(adminAssignments.status).toBe(200);
+    expect(adminAssignments.body).toEqual([]);
 
-      expect(res.status).toBe(409);
+    // Кожен учасник бачить ТІЛЬКИ свого підопічного і його побажання
+    const u1Assignments = await u1Agent.get('/api/assignments');
+    expect(u1Assignments.status).toBe(200);
+    expect(u1Assignments.body).toHaveLength(1);
+    expect(u1Assignments.body[0]).toMatchObject({
+      roomId: room.id,
+      roomName: 'Святкова',
+      roomBudget: '500 грн',
     });
+    expect(['Анна', 'Іван']).toContain(u1Assignments.body[0].receiverName);
+    expect(['Плед', 'Шкарпетки']).toContain(u1Assignments.body[0].receiverWishlist);
 
-    it('returns only the assigned receiver for the given personalToken', async () => {
-      const { roomId, adminToken } = await createRoomWithParticipants(3);
-      vi.spyOn(emailService, 'sendSantaAssignment').mockResolvedValue();
+    // Після розподілу редагування побажань заборонене (409)
+    const editAfterDraw = await u1Agent
+      .patch(`/api/rooms/${room.id}/my-participation`)
+      .send({ wishlist: 'Нове побажання' });
+    expect(editAfterDraw.status).toBe(409);
+  });
 
-      await request(app).post(`/api/rooms/${roomId}/draw`).set('x-admin-token', adminToken);
-
-      const giver = await prisma.participant.findFirstOrThrow({
-        where: { roomId },
-        include: { assignedTo: true },
-      });
-
-      const res = await request(app).get(`/api/assignments/${giver.personalToken}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual({
-        room: {
-          name: 'Новорічний Офіс',
-          budget: '700 грн',
-        },
-        participantName: giver.name,
-        receiverName: giver.assignedTo!.name,
-        receiverWishlist: giver.assignedTo!.wishlist,
-      });
-
-      // Перевіряємо, що не витікають email-адреси чи інші учасники
-      expect(JSON.stringify(res.body)).not.toContain('@example.com');
-    });
+  it('requires auth on GET /api/assignments', async () => {
+    const res = await request(app).get('/api/assignments');
+    expect(res.status).toBe(401);
   });
 });

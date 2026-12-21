@@ -25,7 +25,6 @@ async function verifyRoomAdminBeforeUpload(
       id: true,
       adminId: true,
       status: true,
-      isDrawn: true,
       imageUrl: true,
     },
   });
@@ -38,7 +37,7 @@ async function verifyRoomAdminBeforeUpload(
     throw new AppError(403, 'Лише адміністратор кімнати може завантажувати фото');
   }
 
-  if (room.status === RoomStatus.DRAWN || room.isDrawn) {
+  if (room.status === RoomStatus.DRAWN) {
     throw new AppError(409, 'Неможливо змінювати фото після проведення розподілу');
   }
 

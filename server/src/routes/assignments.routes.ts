@@ -1,47 +1,56 @@
 import { Router } from 'express';
-import { AppError } from '../lib/errors.js';
+import { RoomStatus } from '../generated/prisma/client.js';
 import { prisma } from '../lib/prisma.js';
+import { getAuthenticatedUser, requireAuth } from '../middleware/auth.js';
 
 export const assignmentsRouter = Router();
 
-assignmentsRouter.get('/:personalToken', async (req, res) => {
-  const { personalToken } = req.params;
+assignmentsRouter.get('/', requireAuth, async (_req, res) => {
+  const user = getAuthenticatedUser(res);
 
-  const participant = await prisma.participant.findUnique({
-    where: { personalToken },
+  const records = await prisma.participant.findMany({
+    where: {
+      OR: [{ userId: user.id }, { email: user.email }],
+      assignedToId: { not: null },
+      room: {
+        status: RoomStatus.DRAWN,
+      },
+    },
     select: {
-      name: true,
       room: {
         select: {
+          id: true,
           name: true,
           budget: true,
-          isDrawn: true,
+          imageUrl: true,
         },
       },
       assignedTo: {
         select: {
           name: true,
+          imageUrl: true,
           wishlist: true,
         },
       },
     },
-  });
-
-  if (!participant) {
-    throw new AppError(404, 'Персональне посилання не знайдено');
-  }
-
-  if (!participant.room.isDrawn || !participant.assignedTo) {
-    throw new AppError(409, 'Розподіл у цій кімнаті ще не проведено');
-  }
-
-  res.json({
-    room: {
-      name: participant.room.name,
-      budget: participant.room.budget,
+    orderBy: {
+      room: {
+        createdAt: 'desc',
+      },
     },
-    participantName: participant.name,
-    receiverName: participant.assignedTo.name,
-    receiverWishlist: participant.assignedTo.wishlist,
   });
+
+  const payload = records
+    .filter((item) => item.assignedTo !== null)
+    .map((item) => ({
+      roomId: item.room.id,
+      roomName: item.room.name,
+      roomBudget: item.room.budget,
+      roomImageUrl: item.room.imageUrl,
+      receiverName: item.assignedTo!.name,
+      receiverImageUrl: item.assignedTo!.imageUrl,
+      receiverWishlist: item.assignedTo!.wishlist,
+    }));
+
+  res.json(payload);
 });

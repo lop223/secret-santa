@@ -3,22 +3,9 @@ import {
   buildDrawReadyEmail,
   buildOtpEmail,
   buildRoomInvitationEmail,
-  buildSantaAssignmentEmail,
-  createEmailService,
   EmailService,
   type EmailTransport,
-  type SantaAssignmentEmailPayload,
 } from './email.service.js';
-
-const legacyPayload: SantaAssignmentEmailPayload = {
-  roomName: 'Офіс 2026',
-  budget: '500 грн',
-  giverName: 'Олег',
-  giverEmail: 'oleg@example.com',
-  receiverName: 'Анна',
-  receiverWishlist: 'Теплі шкарпетки та чай',
-  personalToken: 'secret-token-123',
-};
 
 describe('buildOtpEmail', () => {
   it('renders OTP code and expiration in text and html', () => {
@@ -211,17 +198,5 @@ describe('EmailService', () => {
     await expect(service.sendOtpCode('user@example.com', '123456')).rejects.toThrow(
       'SMTP connection failed',
     );
-  });
-
-  it('legacy buildSantaAssignmentEmail and fallback transport remain functional', async () => {
-    const email = buildSantaAssignmentEmail(legacyPayload, 'http://localhost:5173');
-    expect(email.revealUrl).toBe('http://localhost:5173/my-santa/secret-token-123');
-
-    const service = createEmailService({
-      NODE_ENV: 'test',
-      APP_BASE_URL: 'http://localhost:5173',
-    });
-
-    await expect(service.sendSantaAssignment(legacyPayload)).resolves.toBeUndefined();
   });
 });

@@ -17,19 +17,4 @@ export const createRoomSchema = z.object({
   budget: optionalTrimmedString(100, 'Опис бюджету занадто довгий (макс. 100 символів)'),
 });
 
-export const addParticipantSchema = z.object({
-  name: z
-    .string({ error: 'Імʼя учасника є обовʼязковим' })
-    .trim()
-    .min(1, { error: 'Імʼя учасника не може бути порожнім' })
-    .max(100, { error: 'Імʼя занадто довге (макс. 100 символів)' }),
-  email: z
-    .string({ error: 'Email є обовʼязковим' })
-    .trim()
-    .toLowerCase()
-    .pipe(z.email({ error: 'Некоректний формат email' })),
-  wishlist: optionalTrimmedString(500, 'Побажання занадто довге (макс. 500 символів)'),
-});
-
 export type CreateRoomInput = z.infer<typeof createRoomSchema>;
-export type AddParticipantInput = z.infer<typeof addParticipantSchema>;
