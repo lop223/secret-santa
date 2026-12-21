@@ -3,6 +3,8 @@ import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { getAuthorizedRoom, requireRoomAdmin } from '../middleware/requireRoomAdmin.js';
 import { addParticipantSchema, createRoomSchema } from '../schemas/room.schema.js';
+import { assignSecretSanta } from '../services/draw.service.js';
+import { emailService } from '../services/email.service.js';
 
 export const roomsRouter = Router();
 
@@ -143,4 +145,78 @@ roomsRouter.delete('/:id/participants/:participantId', requireRoomAdmin, async (
   });
 
   res.status(204).send();
+});
+
+//
+roomsRouter.post('/:id/draw', requireRoomAdmin, async (_req, res) => {
+  const authorizedRoom = getAuthorizedRoom(res);
+  if (authorizedRoom.isDrawn) {
+    throw new AppError(409, 'Розподіл у цій кімнаті вже проведено');
+  }
+
+  const { pairs } = await prisma.$transaction(async (tx) => {
+    // Атомарно встановлюємо isDrawn = true, щоб уникнути race condition при подвійному кліку
+    const locked = await tx.room.updateMany({
+      where: { id: authorizedRoom.id, isDrawn: false },
+      data: { isDrawn: true },
+    });
+
+    if (locked.count === 0) {
+      throw new AppError(409, 'Розподіл у цій кімнаті вже проведено');
+    }
+
+    const participants = await tx.participant.findMany({
+      where: { roomId: authorizedRoom.id },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    // Якщо учасників < 3, DrawError відкотить транзакцію (isDrawn залишиться false)
+    const generatedPairs = assignSecretSanta(participants);
+
+    for (const { giver, receiver } of generatedPairs) {
+      await tx.participant.update({
+        where: { id: giver.id },
+        data: { assignedToId: receiver.id },
+      });
+    }
+
+    return { pairs: generatedPairs };
+  });
+
+  // Відправляємо листи після успішного коміту в БД; збій одного листа не ламає процес
+  const emailResults = await Promise.allSettled(
+    pairs.map(({ giver, receiver }) =>
+      emailService.sendSantaAssignment({
+        roomName: authorizedRoom.name,
+        budget: authorizedRoom.budget,
+        giverName: giver.name,
+        giverEmail: giver.email,
+        receiverName: receiver.name,
+        receiverWishlist: receiver.wishlist,
+        personalToken: giver.personalToken,
+      }),
+    ),
+  );
+
+  let emailsSent = 0;
+  let emailsFailed = 0;
+
+  for (const result of emailResults) {
+    if (result.status === 'fulfilled') {
+      emailsSent += 1;
+    } else {
+      emailsFailed += 1;
+      if (process.env.NODE_ENV !== 'test') {
+        console.error('Failed to send Santa email:', result.reason);
+      }
+    }
+  }
+
+  // Повертаємо лише агреговану статистику — жодних імен чи пар!
+  res.json({
+    isDrawn: true,
+    totalParticipants: pairs.length,
+    emailsSent,
+    emailsFailed,
+  });
 });
