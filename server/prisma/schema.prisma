@@ -1,0 +1,37 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Room {
+  id           String        @id @default(uuid())
+  name         String
+  budget       String?
+  adminToken   String        @unique @default(uuid())
+  isDrawn      Boolean       @default(false)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  participants Participant[]
+}
+
+model Participant {
+  id            String       @id @default(uuid())
+  roomId        String
+  room          Room         @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  name          String
+  email         String
+  wishlist      String?
+  personalToken String       @unique @default(uuid())
+  assignedToId  String?      @unique
+  assignedTo    Participant? @relation("SantaAssignment", fields: [assignedToId], references: [id], onDelete: SetNull)
+  assignedFrom  Participant? @relation("SantaAssignment")
+  createdAt     DateTime     @default(now())
+
+  @@unique([roomId, email])
+  @@index([roomId])
+}
