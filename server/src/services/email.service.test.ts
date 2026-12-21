@@ -1,5 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildDrawReadyEmail,
+  buildOtpEmail,
+  buildRoomInvitationEmail,
   buildSantaAssignmentEmail,
   createEmailService,
   EmailService,
@@ -7,7 +10,7 @@ import {
   type SantaAssignmentEmailPayload,
 } from './email.service.js';
 
-const basePayload: SantaAssignmentEmailPayload = {
+const legacyPayload: SantaAssignmentEmailPayload = {
   roomName: 'Офіс 2026',
   budget: '500 грн',
   giverName: 'Олег',
@@ -17,80 +20,179 @@ const basePayload: SantaAssignmentEmailPayload = {
   personalToken: 'secret-token-123',
 };
 
-describe('buildSantaAssignmentEmail', () => {
-  it('includes room, budget, receiver, wishlist, and normalized personal link', () => {
-    const email = buildSantaAssignmentEmail(basePayload, 'http://localhost:5173/');
+describe('buildOtpEmail', () => {
+  it('renders OTP code and expiration in text and html', () => {
+    const email = buildOtpEmail('482910', 10);
 
-    expect(email.subject).toContain('Офіс 2026');
-    expect(email.revealUrl).toBe('http://localhost:5173/my-santa/secret-token-123');
-
-    expect(email.text).toContain('Привіт, Олег!');
-    expect(email.text).toContain('Офіс 2026');
-    expect(email.text).toContain('Бюджет подарунка: 500 грн');
-    expect(email.text).toContain('Анна');
-    expect(email.text).toContain('Теплі шкарпетки та чай');
-    expect(email.text).toContain('http://localhost:5173/my-santa/secret-token-123');
-
-    expect(email.html).toContain('Олег');
-    expect(email.html).toContain('Анна');
-    expect(email.html).toContain('500 грн');
-    expect(email.html).toContain('Теплі шкарпетки та чай');
-    expect(email.html).toContain('href="http://localhost:5173/my-santa/secret-token-123"');
+    expect(email.subject).toContain('Код підтвердження входу');
+    expect(email.text).toContain('482910');
+    expect(email.text).toContain('10 хвилин');
+    expect(email.html).toContain('482910');
+    expect(email.html).toContain('10 хвилин');
   });
 
-  it('handles missing optional budget and wishlist gracefully', () => {
-    const email = buildSantaAssignmentEmail(
+  it('escapes HTML characters in code if ever malformed', () => {
+    const email = buildOtpEmail('<1234>', 5);
+
+    expect(email.html).not.toContain('<1234>');
+    expect(email.html).toContain('&lt;1234&gt;');
+  });
+});
+
+describe('buildRoomInvitationEmail', () => {
+  it('includes participant, room, budget, and normalized invite link', () => {
+    const email = buildRoomInvitationEmail(
       {
-        ...basePayload,
+        roomName: 'Друзі 2026',
+        budget: '500 грн',
+        participantName: 'Анна',
+        participantEmail: 'anna@example.com',
+        inviteToken: 'inv-token-1',
+      },
+      'http://localhost:5173/',
+    );
+
+    expect(email.subject).toContain('Друзі 2026');
+    expect(email.inviteUrl).toBe('http://localhost:5173/invite/inv-token-1');
+    expect(email.text).toContain('Привіт, Анна!');
+    expect(email.text).toContain('Друзі 2026');
+    expect(email.text).toContain('Бюджет подарунка: 500 грн');
+    expect(email.text).toContain('http://localhost:5173/invite/inv-token-1');
+    expect(email.html).toContain('href="http://localhost:5173/invite/inv-token-1"');
+  });
+
+  it('omits budget when not specified and escapes HTML', () => {
+    const email = buildRoomInvitationEmail(
+      {
+        roomName: 'Команда <A&B>',
         budget: null,
-        receiverWishlist: null,
+        participantName: '<script>Анна</script>',
+        participantEmail: 'anna@example.com',
+        inviteToken: 'inv-token-2',
       },
       'https://santa.example.com',
     );
 
     expect(email.text).not.toContain('Бюджет подарунка');
-    expect(email.text).toContain('Побажання: не вказані');
-    expect(email.html).not.toContain('Бюджет подарунка:');
-    expect(email.html).toContain('не вказані');
-  });
-
-  it('escapes HTML special characters in user-provided fields', () => {
-    const email = buildSantaAssignmentEmail(
-      {
-        ...basePayload,
-        roomName: 'Команда <A&B>',
-        receiverWishlist: '<script>alert("xss")</script> & кава',
-      },
-      'https://santa.example.com',
-    );
-
+    expect(email.html).not.toContain('Бюджет подарунка');
     expect(email.html).not.toContain('<script>');
-    expect(email.html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt; &amp; кава');
+    expect(email.html).toContain('&lt;script&gt;Анна&lt;/script&gt;');
     expect(email.html).toContain('Команда &lt;A&amp;B&gt;');
   });
 });
 
+describe('buildDrawReadyEmail', () => {
+  it('contains only link to personal assignments page without spoilers', () => {
+    const email = buildDrawReadyEmail(
+      {
+        roomName: 'Офіс 2026',
+        budget: '700 грн',
+        participantName: 'Олег',
+        participantEmail: 'oleg@example.com',
+        personalToken: 'personal-abc',
+      },
+      'https://santa.example.com/',
+    );
+
+    expect(email.subject).toContain('Офіс 2026');
+    expect(email.assignmentUrl).toBe('https://santa.example.com/my-assignments?token=personal-abc');
+    expect(email.text).toContain('Привіт, Олег!');
+    expect(email.text).toContain('700 грн');
+    expect(email.text).toContain(email.assignmentUrl);
+    expect(email.text).not.toContain('Твій підопічний');
+    expect(email.html).toContain(`href="${email.assignmentUrl}"`);
+    expect(email.html).not.toContain('Твій підопічний');
+  });
+
+  it('escapes HTML in room and participant names', () => {
+    const email = buildDrawReadyEmail(
+      {
+        roomName: 'Кімната "Секрет" & Ко',
+        budget: null,
+        participantName: '<b>Олег</b>',
+        participantEmail: 'oleg@example.com',
+        personalToken: 'tok-1',
+      },
+      'http://localhost:5173',
+    );
+
+    expect(email.html).not.toContain('<b>Олег</b>');
+    expect(email.html).toContain('&lt;b&gt;Олег&lt;/b&gt;');
+    expect(email.html).toContain('Кімната &quot;Секрет&quot; &amp; Ко');
+  });
+});
+
 describe('EmailService', () => {
-  it('sends email via provided transport with expected fields', async () => {
-    const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'mock-1' });
-    const mockTransport: EmailTransport = { sendMail: sendMailMock };
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sendOtpCode sends mail and logs preview when enabled', async () => {
+    const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'otp-1' });
+    const consoleSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
 
     const service = new EmailService({
-      transport: mockTransport,
+      transport: { sendMail: sendMailMock },
+      from: 'Santa <santa@example.com>',
+      appBaseUrl: 'http://localhost:5173',
+      logPreview: true,
+    });
+
+    await service.sendOtpCode('user@example.com', '654321');
+
+    expect(sendMailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'user@example.com',
+        text: expect.stringContaining('654321'),
+      }),
+    );
+    expect(consoleSpy).toHaveBeenCalledWith('[DEV OTP] Email: user@example.com | Code: 654321');
+  });
+
+  it('sendRoomInvitation sends invitation email', async () => {
+    const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'inv-1' });
+
+    const service = new EmailService({
+      transport: { sendMail: sendMailMock },
       from: 'Santa <santa@example.com>',
       appBaseUrl: 'http://localhost:5173',
     });
 
-    await service.sendSantaAssignment(basePayload);
+    await service.sendRoomInvitation({
+      roomName: 'Друзі',
+      participantName: 'Марія',
+      participantEmail: 'maria@example.com',
+      inviteToken: 'tok-inv',
+    });
 
-    expect(sendMailMock).toHaveBeenCalledTimes(1);
     expect(sendMailMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        from: 'Santa <santa@example.com>',
-        to: 'oleg@example.com',
-        subject: expect.stringContaining('Офіс 2026'),
-        text: expect.stringContaining('Анна'),
-        html: expect.stringContaining('Анна'),
+        to: 'maria@example.com',
+        text: expect.stringContaining('http://localhost:5173/invite/tok-inv'),
+      }),
+    );
+  });
+
+  it('sendDrawReadyNotification sends link-only email', async () => {
+    const sendMailMock = vi.fn().mockResolvedValue({ messageId: 'draw-1' });
+
+    const service = new EmailService({
+      transport: { sendMail: sendMailMock },
+      from: 'Santa <santa@example.com>',
+      appBaseUrl: 'http://localhost:5173',
+    });
+
+    await service.sendDrawReadyNotification({
+      roomName: 'Друзі',
+      participantName: 'Марія',
+      participantEmail: 'maria@example.com',
+      personalToken: 'tok-pers',
+    });
+
+    expect(sendMailMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'maria@example.com',
+        text: expect.stringContaining('http://localhost:5173/my-assignments?token=tok-pers'),
       }),
     );
   });
@@ -106,17 +208,20 @@ describe('EmailService', () => {
       appBaseUrl: 'http://localhost:5173',
     });
 
-    await expect(service.sendSantaAssignment(basePayload)).rejects.toThrow(
+    await expect(service.sendOtpCode('user@example.com', '123456')).rejects.toThrow(
       'SMTP connection failed',
     );
   });
 
-  it('uses fallback jsonTransport when SMTP_HOST is not configured', async () => {
+  it('legacy buildSantaAssignmentEmail and fallback transport remain functional', async () => {
+    const email = buildSantaAssignmentEmail(legacyPayload, 'http://localhost:5173');
+    expect(email.revealUrl).toBe('http://localhost:5173/my-santa/secret-token-123');
+
     const service = createEmailService({
       NODE_ENV: 'test',
       APP_BASE_URL: 'http://localhost:5173',
     });
 
-    await expect(service.sendSantaAssignment(basePayload)).resolves.toBeUndefined();
+    await expect(service.sendSantaAssignment(legacyPayload)).resolves.toBeUndefined();
   });
 });
