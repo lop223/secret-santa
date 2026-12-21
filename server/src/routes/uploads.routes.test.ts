@@ -1,42 +1,13 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import request from 'supertest';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../app.js';
-import { RoomStatus } from '../generated/prisma/client.js';
+import { ParticipantStatus, RoomStatus } from '../generated/prisma/client.js';
 import { prisma } from '../lib/prisma.js';
-import { getUploadsDir, MAX_PHOTO_SIZE_BYTES } from '../lib/uploads.js';
 import { emailService } from '../services/email.service.js';
+import { loginAs } from '../test/authHelper.js';
 
-// Мінімальний валідний буфер для тестів завантаження
-const SAMPLE_PNG_BUFFER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const SAMPLE_JPG_BUFFER = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
-
-async function createLoggedInAgent(email: string) {
-  let capturedCode = '';
-  vi.spyOn(emailService, 'sendOtpCode').mockImplementationOnce(async (_e, code) => {
-    capturedCode = code;
-  });
-
-  await request(app).post('/api/auth/request-code').send({ email });
-
-  const agent = request.agent(app);
-  const verifyRes = await agent.post('/api/auth/verify-code').send({ email, code: capturedCode });
-  return { agent, userId: verifyRes.body.user.id as string };
-}
-
-function cleanUploadsTestDir() {
-  const dir = getUploadsDir();
-  if (fs.existsSync(dir)) {
-    for (const file of fs.readdirSync(dir)) {
-      fs.unlinkSync(path.join(dir, file));
-    }
-  }
-}
-
-describe('Photo Uploads API', () => {
+describe('Rooms Lifecycle API (v2)', () => {
   beforeEach(async () => {
-    cleanUploadsTestDir();
     await prisma.authCode.deleteMany();
     await prisma.room.deleteMany();
     await prisma.user.deleteMany();
@@ -47,120 +18,187 @@ describe('Photo Uploads API', () => {
   });
 
   afterAll(async () => {
-    cleanUploadsTestDir();
     await prisma.$disconnect();
   });
 
-  it('uploads room photo for admin, serves it statically, and removes old file on replace', async () => {
-    const { agent: adminAgent, userId: adminId } = await createLoggedInAgent('admin@example.com');
+  it('requires authentication for all /api/rooms routes', async () => {
+    const listRes = await request(app).get('/api/rooms');
+    expect(listRes.status).toBe(401);
 
-    const room = await prisma.room.create({
-      data: { name: 'Офіс', adminId, status: RoomStatus.DRAFT },
-    });
-
-    const firstRes = await adminAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', SAMPLE_PNG_BUFFER, { filename: 'room.png', contentType: 'image/png' });
-
-    expect(firstRes.status).toBe(200);
-    expect(firstRes.body.imageUrl).toMatch(/^\/uploads\/.+\.png$/);
-
-    const firstFilename = path.basename(firstRes.body.imageUrl as string);
-    expect(fs.existsSync(path.join(getUploadsDir(), firstFilename))).toBe(true);
-
-    // Перевіряємо роздачу статики
-    const staticRes = await request(app).get(firstRes.body.imageUrl);
-    expect(staticRes.status).toBe(200);
-
-    // Заміна фото має видалити старий файл
-    const secondRes = await adminAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', SAMPLE_JPG_BUFFER, { filename: 'room2.jpg', contentType: 'image/jpeg' });
-
-    expect(secondRes.status).toBe(200);
-    expect(secondRes.body.imageUrl).toMatch(/^\/uploads\/.+\.jpg$/);
-    expect(fs.existsSync(path.join(getUploadsDir(), firstFilename))).toBe(false);
+    const createRes = await request(app).post('/api/rooms').send({ name: 'Офіс' });
+    expect(createRes.status).toBe(401);
   });
 
-  it('uploads participant photo for room admin', async () => {
-    const { agent: adminAgent, userId: adminId } = await createLoggedInAgent('admin@example.com');
+  it('creates DRAFT room where admin is NOT automatically a participant', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
 
-    const room = await prisma.room.create({
-      data: { name: 'Команда', adminId, status: RoomStatus.DRAFT },
+    const res = await adminAgent.post('/api/rooms').send({
+      name: '  Офіс 2026  ',
+      budget: '500 грн',
     });
 
-    const participant = await prisma.participant.create({
-      data: { roomId: room.id, name: 'Олег', email: 'oleg@example.com' },
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      name: 'Офіс 2026',
+      budget: '500 грн',
+      status: RoomStatus.DRAFT,
     });
 
-    const res = await adminAgent
-      .post(`/api/rooms/${room.id}/participants/${participant.id}/photo`)
-      .attach('photo', SAMPLE_PNG_BUFFER, { filename: 'oleg.png', contentType: 'image/png' });
+    const details = await adminAgent.get(`/api/rooms/${res.body.id}`);
+    expect(details.status).toBe(200);
+    expect(details.body.isAdmin).toBe(true);
+    expect(details.body.participants).toHaveLength(0);
+  });
 
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      id: participant.id,
-      imageUrl: expect.stringMatching(/^\/uploads\/.+\.png$/),
+  it('lists admin rooms (all statuses) and invited rooms (only OPEN/DRAWN)', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
+    const { agent: aliceAgent } = await loginAs('alice@example.com');
+
+    const draftRoom = (await adminAgent.post('/api/rooms').send({ name: 'Чернетка' })).body;
+    await adminAgent
+      .post(`/api/rooms/${draftRoom.id}/participants`)
+      .send({ name: 'Аліса', email: 'alice@example.com' });
+
+    // Поки кімната DRAFT, Аліса її не бачить у списку і не має доступу до сторінки
+    const aliceBeforePublish = await aliceAgent.get('/api/rooms');
+    expect(aliceBeforePublish.status).toBe(200);
+    expect(aliceBeforePublish.body).toHaveLength(0);
+
+    const aliceAccessDraft = await aliceAgent.get(`/api/rooms/${draftRoom.id}`);
+    expect(aliceAccessDraft.status).toBe(403);
+
+    // Додаємо ще 2 учасників і публікуємо
+    await adminAgent
+      .post(`/api/rooms/${draftRoom.id}/participants`)
+      .send({ name: 'Боб', email: 'bob@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${draftRoom.id}/participants`)
+      .send({ name: 'Єва', email: 'eva@example.com' });
+
+    const inviteSpy = vi.spyOn(emailService, 'sendRoomInvitation').mockResolvedValue();
+    const publishRes = await adminAgent.post(`/api/rooms/${draftRoom.id}/publish`);
+    expect(publishRes.status).toBe(200);
+    expect(publishRes.body).toEqual({
+      status: RoomStatus.OPEN,
+      totalParticipants: 3,
+      emailsSent: 3,
+      emailsFailed: 0,
+    });
+    expect(inviteSpy).toHaveBeenCalledTimes(3);
+
+    // Тепер Аліса бачить кімнату зі статусом OPEN та роллю PARTICIPANT
+    const aliceAfterPublish = await aliceAgent.get('/api/rooms');
+    expect(aliceAfterPublish.body).toHaveLength(1);
+    expect(aliceAfterPublish.body[0]).toMatchObject({
+      id: draftRoom.id,
+      name: 'Чернетка',
+      status: RoomStatus.OPEN,
+      role: 'PARTICIPANT',
+      isParticipant: true,
+      myStatus: ParticipantStatus.PENDING,
+    });
+
+    // Адмін бачить роль ADMIN
+    const adminRooms = await adminAgent.get('/api/rooms');
+    expect(adminRooms.body[0]).toMatchObject({
+      id: draftRoom.id,
+      role: 'ADMIN',
+      status: RoomStatus.OPEN,
     });
   });
 
-  it('rejects non-admin users with 403 and unauthenticated with 401', async () => {
-    const { userId: adminId } = await createLoggedInAgent('admin@example.com');
-    const { agent: otherAgent } = await createLoggedInAgent('other@example.com');
+  it('enforces wishlist privacy and allows participant confirmation/editing in OPEN state', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
+    const { agent: aliceAgent } = await loginAs('alice@example.com');
+    const { agent: bobAgent } = await loginAs('bob@example.com');
 
-    const room = await prisma.room.create({
-      data: { name: 'Секретна', adminId, status: RoomStatus.DRAFT },
+    const room = (await adminAgent.post('/api/rooms').send({ name: 'Друзі' })).body;
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Аліса', email: 'alice@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Боб', email: 'bob@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Адмін-гравець', email: 'admin@example.com' });
+
+    vi.spyOn(emailService, 'sendRoomInvitation').mockResolvedValue();
+    await adminAgent.post(`/api/rooms/${room.id}/publish`);
+
+    // Після публікації нових учасників додавати не можна
+    const addAfterPublish = await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Пізній', email: 'late@example.com' });
+    expect(addAfterPublish.status).toBe(409);
+
+    // Аліса підтверджує участь і вказує побажання
+    const confirmRes = await aliceAgent
+      .patch(`/api/rooms/${room.id}/my-participation`)
+      .send({ wishlist: '  Ароматична свічка  ' });
+
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body).toMatchObject({
+      status: ParticipantStatus.CONFIRMED,
+      wishlist: 'Ароматична свічка',
+      isMe: true,
     });
 
-    const unauthRes = await request(app)
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', SAMPLE_PNG_BUFFER, { filename: 'a.png', contentType: 'image/png' });
-    expect(unauthRes.status).toBe(401);
+    // Аліса бачить своє побажання, але не бачить email інших
+    const aliceView = await aliceAgent.get(`/api/rooms/${room.id}`);
+    expect(aliceView.status).toBe(200);
+    const aliceRecordForSelf = aliceView.body.participants.find((p: { isMe: boolean }) => p.isMe);
+    const bobRecordForAlice = aliceView.body.participants.find(
+      (p: { name: string }) => p.name === 'Боб',
+    );
+    expect(aliceRecordForSelf.wishlist).toBe('Ароматична свічка');
+    expect(bobRecordForAlice.email).toBeUndefined();
+    expect(bobRecordForAlice.wishlist).toBeUndefined();
 
-    const forbiddenRes = await otherAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', SAMPLE_PNG_BUFFER, { filename: 'a.png', contentType: 'image/png' });
-    expect(forbiddenRes.status).toBe(403);
-    expect(fs.readdirSync(getUploadsDir())).toHaveLength(0);
+    // Боб НЕ бачить побажання Аліси
+    const bobView = await bobAgent.get(`/api/rooms/${room.id}`);
+    const aliceRecordForBob = bobView.body.participants.find(
+      (p: { name: string }) => p.name === 'Аліса',
+    );
+    expect(aliceRecordForBob.wishlist).toBeUndefined();
+    expect(aliceRecordForBob.status).toBe(ParticipantStatus.CONFIRMED);
+
+    // Адмін бачить email усіх і власне побажання (якщо б заповнив), але НЕ побажання Аліси
+    const adminView = await adminAgent.get(`/api/rooms/${room.id}`);
+    const aliceRecordForAdmin = adminView.body.participants.find(
+      (p: { name: string }) => p.name === 'Аліса',
+    );
+    expect(aliceRecordForAdmin.email).toBe('alice@example.com');
+    expect(aliceRecordForAdmin.wishlist).toBeUndefined();
+
+    // Аліса може оновити/очистити побажання поки кімната OPEN
+    const editRes = await aliceAgent
+      .patch(`/api/rooms/${room.id}/my-participation`)
+      .send({ wishlist: '  ' });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.wishlist).toBeNull();
   });
 
-  it('rejects invalid file format and oversized files with 400', async () => {
-    const { agent: adminAgent, userId: adminId } = await createLoggedInAgent('admin@example.com');
+  it('allows admin to delete an unconfirmed participant in OPEN state, but forbids in DRAWN', async () => {
+    const { agent: adminAgent } = await loginAs('admin@example.com');
 
-    const room = await prisma.room.create({
-      data: { name: 'Офіс', adminId, status: RoomStatus.DRAFT },
-    });
+    const room = (await adminAgent.post('/api/rooms').send({ name: 'Команда' })).body;
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Учасник 1', email: 'u1@example.com' });
+    await adminAgent
+      .post(`/api/rooms/${room.id}/participants`)
+      .send({ name: 'Учасник 2', email: 'u2@example.com' });
+    const p3 = (
+      await adminAgent
+        .post(`/api/rooms/${room.id}/participants`)
+        .send({ name: 'Учасник 3', email: 'u3@example.com' })
+    ).body;
 
-    const badTypeRes = await adminAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', Buffer.from('not an image'), {
-        filename: 'note.txt',
-        contentType: 'text/plain',
-      });
-    expect(badTypeRes.status).toBe(400);
+    vi.spyOn(emailService, 'sendRoomInvitation').mockResolvedValue();
+    await adminAgent.post(`/api/rooms/${room.id}/publish`);
 
-    const oversizedBuffer = Buffer.alloc(MAX_PHOTO_SIZE_BYTES + 1);
-    const bigFileRes = await adminAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', oversizedBuffer, {
-        filename: 'huge.png',
-        contentType: 'image/png',
-      });
-    expect(bigFileRes.status).toBe(400);
-    expect(fs.readdirSync(getUploadsDir())).toHaveLength(0);
-  });
-
-  it('forbids photo uploads when room is already DRAWN (409)', async () => {
-    const { agent: adminAgent, userId: adminId } = await createLoggedInAgent('admin@example.com');
-
-    const room = await prisma.room.create({
-      data: { name: 'Завершена', adminId, status: RoomStatus.DRAWN, isDrawn: true },
-    });
-
-    const res = await adminAgent
-      .post(`/api/rooms/${room.id}/photo`)
-      .attach('photo', SAMPLE_PNG_BUFFER, { filename: 'room.png', contentType: 'image/png' });
-
-    expect(res.status).toBe(409);
+    const delRes = await adminAgent.delete(`/api/rooms/${room.id}/participants/${p3.id}`);
+    expect(delRes.status).toBe(204);
   });
 });

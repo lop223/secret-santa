@@ -1,24 +1,89 @@
 import { Router } from 'express';
+import { ParticipantStatus, RoomStatus } from '../generated/prisma/client.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { getAuthorizedRoom, requireRoomAdmin } from '../middleware/requireRoomAdmin.js';
-import { addParticipantSchema, createRoomSchema } from '../schemas/room.schema.js';
-import { assignSecretSanta } from '../services/draw.service.js';
+import { deleteUploadedFileByUrl } from '../lib/uploads.js';
+import { getAuthenticatedUser, requireAuth } from '../middleware/auth.js';
+import { createRoomSchema } from '../schemas/room.schema.js';
+import {
+  addParticipantSchema,
+  updateMyParticipationSchema,
+} from '../schemas/participant.schema.js';
+import { assignSecretSanta, MIN_PARTICIPANTS } from '../services/draw.service.js';
 import { emailService } from '../services/email.service.js';
 
 export const roomsRouter = Router();
 
-// Безпечний набір полів учасника: personalToken та assignedToId ніколи не віддаються в адмін-API
-const publicParticipantSelect = {
-  id: true,
-  name: true,
-  email: true,
-  wishlist: true,
-  createdAt: true,
-} as const;
+// Усі маршрути кімнат вимагають авторизації
+roomsRouter.use(requireAuth);
 
-// 1. Створення кімнати
+// 1. Список усіх кімнат користувача (створені мною + куди запросили після публікації)
+roomsRouter.get('/', async (_req, res) => {
+  const user = getAuthenticatedUser(res);
+
+  const rooms = await prisma.room.findMany({
+    where: {
+      OR: [
+        { adminId: user.id },
+        {
+          status: { in: [RoomStatus.OPEN, RoomStatus.DRAWN] },
+          participants: {
+            some: {
+              OR: [{ userId: user.id }, { email: user.email }],
+            },
+          },
+        },
+      ],
+    },
+    select: {
+      id: true,
+      name: true,
+      budget: true,
+      imageUrl: true,
+      status: true,
+      adminId: true,
+      createdAt: true,
+      participants: {
+        select: {
+          userId: true,
+          email: true,
+          status: true,
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  const payload = rooms.map((room) => {
+    const myParticipant = room.participants.find(
+      (p) => p.userId === user.id || p.email === user.email,
+    );
+    const confirmedCount = room.participants.filter(
+      (p) => p.status === ParticipantStatus.CONFIRMED,
+    ).length;
+
+    return {
+      id: room.id,
+      name: room.name,
+      budget: room.budget,
+      imageUrl: room.imageUrl,
+      status: room.status,
+      role: room.adminId === user.id ? ('ADMIN' as const) : ('PARTICIPANT' as const),
+      isParticipant: Boolean(myParticipant),
+      myStatus: myParticipant?.status ?? null,
+      participantsCount: room.participants.length,
+      confirmedCount,
+      createdAt: room.createdAt,
+    };
+  });
+
+  res.json(payload);
+});
+
+// 2. Створення нової кімнати (у статусі DRAFT)
 roomsRouter.post('/', async (req, res) => {
+  const user = getAuthenticatedUser(res);
+
   const parsed = createRoomSchema.safeParse(req.body);
   if (!parsed.success) {
     throw new AppError(
@@ -35,13 +100,15 @@ roomsRouter.post('/', async (req, res) => {
     data: {
       name: parsed.data.name,
       budget: parsed.data.budget,
+      adminId: user.id,
+      status: RoomStatus.DRAFT,
     },
     select: {
       id: true,
       name: true,
       budget: true,
-      isDrawn: true,
-      adminToken: true,
+      imageUrl: true,
+      status: true,
       createdAt: true,
     },
   });
@@ -49,34 +116,89 @@ roomsRouter.post('/', async (req, res) => {
   res.status(201).json(room);
 });
 
-// 2. Отримання кімнати та списку учасників (без секретних полів розподілу)
-roomsRouter.get('/:id', requireRoomAdmin, async (_req, res) => {
-  const authorizedRoom = getAuthorizedRoom(res);
+// 3. Деталі кімнати (із суворою приватністю побажань і email)
+roomsRouter.get('/:id', async (req, res) => {
+  const user = getAuthenticatedUser(res);
 
-  const room = await prisma.room.findUniqueOrThrow({
-    where: { id: authorizedRoom.id },
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
     select: {
       id: true,
       name: true,
       budget: true,
-      isDrawn: true,
+      imageUrl: true,
+      status: true,
+      adminId: true,
       createdAt: true,
       participants: {
-        select: publicParticipantSelect,
+        select: {
+          id: true,
+          userId: true,
+          name: true,
+          email: true,
+          imageUrl: true,
+          wishlist: true,
+          status: true,
+        },
         orderBy: { createdAt: 'asc' },
       },
     },
   });
 
-  res.json(room);
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+
+  const isAdmin = room.adminId === user.id;
+  const isParticipant = room.participants.some(
+    (p) => p.userId === user.id || p.email === user.email,
+  );
+
+  // Не-адмін не має доступу, якщо він не учасник або якщо кімната ще в статусі DRAFT
+  if (!isAdmin && (!isParticipant || room.status === RoomStatus.DRAFT)) {
+    throw new AppError(403, 'У вас немає доступу до цієї кімнати');
+  }
+
+  res.json({
+    id: room.id,
+    name: room.name,
+    budget: room.budget,
+    imageUrl: room.imageUrl,
+    status: room.status,
+    isAdmin,
+    createdAt: room.createdAt,
+    participants: room.participants.map((p) => {
+      const isMe = p.userId === user.id || p.email === user.email;
+      return {
+        id: p.id,
+        name: p.name,
+        imageUrl: p.imageUrl,
+        status: p.status,
+        isMe,
+        ...(isAdmin || isMe ? { email: p.email } : {}),
+        ...(isMe ? { wishlist: p.wishlist } : {}),
+      };
+    }),
+  });
 });
 
-// 3. Додавання учасника до кімнати
-roomsRouter.post('/:id/participants', requireRoomAdmin, async (req, res) => {
-  const room = getAuthorizedRoom(res);
+// 4. Додавання учасника (лише адмін і тільки до публікації — статус DRAFT)
+roomsRouter.post('/:id/participants', async (req, res) => {
+  const user = getAuthenticatedUser(res);
 
-  if (room.isDrawn) {
-    throw new AppError(409, 'Неможливо додати учасника після проведення розподілу');
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, adminId: true, status: true },
+  });
+
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+  if (room.adminId !== user.id) {
+    throw new AppError(403, 'Лише адміністратор кімнати може додавати учасників');
+  }
+  if (room.status !== RoomStatus.DRAFT) {
+    throw new AppError(409, 'Додавати нових учасників можна лише до публікації кімнати');
   }
 
   const parsed = addParticipantSchema.safeParse(req.body);
@@ -91,49 +213,82 @@ roomsRouter.post('/:id/participants', requireRoomAdmin, async (req, res) => {
     );
   }
 
-  const existing = await prisma.participant.findUnique({
-    where: {
-      roomId_email: {
-        roomId: room.id,
-        email: parsed.data.email,
+  const participant = await prisma.$transaction(async (tx) => {
+    const existing = await tx.participant.findUnique({
+      where: {
+        roomId_email: {
+          roomId: room.id,
+          email: parsed.data.email,
+        },
       },
-    },
-    select: { id: true },
+      select: { id: true },
+    });
+
+    if (existing) {
+      throw new AppError(409, 'Учасник із таким email вже доданий до цієї кімнати');
+    }
+
+    const participantUser = await tx.user.upsert({
+      where: { email: parsed.data.email },
+      update: {},
+      create: { email: parsed.data.email },
+      select: { id: true },
+    });
+
+    return tx.participant.create({
+      data: {
+        roomId: room.id,
+        userId: participantUser.id,
+        name: parsed.data.name,
+        email: parsed.data.email,
+        status: ParticipantStatus.PENDING,
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        imageUrl: true,
+        status: true,
+        userId: true,
+      },
+    });
   });
 
-  if (existing) {
-    throw new AppError(409, 'Учасник із таким email вже доданий до цієї кімнати');
-  }
-
-  const participant = await prisma.participant.create({
-    data: {
-      roomId: room.id,
-      name: parsed.data.name,
-      email: parsed.data.email,
-      wishlist: parsed.data.wishlist,
-    },
-    select: publicParticipantSelect,
+  res.status(201).json({
+    id: participant.id,
+    name: participant.name,
+    email: participant.email,
+    imageUrl: participant.imageUrl,
+    status: participant.status,
+    isMe: participant.userId === user.id,
   });
-
-  res.status(201).json(participant);
 });
 
-// 4. Видалення учасника до розподілу
-roomsRouter.delete('/:id/participants/:participantId', requireRoomAdmin, async (req, res) => {
-  const room = getAuthorizedRoom(res);
+// 5. Видалення учасника (лише адмін, у статусі DRAFT або OPEN)
+roomsRouter.delete('/:id/participants/:participantId', async (req, res) => {
+  const user = getAuthenticatedUser(res);
 
-  if (room.isDrawn) {
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, adminId: true, status: true },
+  });
+
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+  if (room.adminId !== user.id) {
+    throw new AppError(403, 'Лише адміністратор кімнати може видаляти учасників');
+  }
+  if (room.status === RoomStatus.DRAWN) {
     throw new AppError(409, 'Неможливо видалити учасника після проведення розподілу');
   }
 
-  const { participantId } = req.params;
-
   const participant = await prisma.participant.findFirst({
     where: {
-      id: participantId,
+      id: req.params.participantId,
       roomId: room.id,
     },
-    select: { id: true },
+    select: { id: true, imageUrl: true },
   });
 
   if (!participant) {
@@ -144,33 +299,195 @@ roomsRouter.delete('/:id/participants/:participantId', requireRoomAdmin, async (
     where: { id: participant.id },
   });
 
+  await deleteUploadedFileByUrl(participant.imageUrl);
   res.status(204).send();
 });
 
-//
-roomsRouter.post('/:id/draw', requireRoomAdmin, async (_req, res) => {
-  const authorizedRoom = getAuthorizedRoom(res);
-  if (authorizedRoom.isDrawn) {
+// 6. Публікація кімнати та розсилка запрошень учасникам
+roomsRouter.post('/:id/publish', async (req, res) => {
+  const user = getAuthenticatedUser(res);
+
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, name: true, budget: true, adminId: true, status: true },
+  });
+
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+  if (room.adminId !== user.id) {
+    throw new AppError(403, 'Лише адміністратор може опублікувати кімнату');
+  }
+  if (room.status !== RoomStatus.DRAFT) {
+    throw new AppError(409, 'Кімнату вже опубліковано');
+  }
+
+  const participants = await prisma.$transaction(async (tx) => {
+    const list = await tx.participant.findMany({
+      where: { roomId: room.id },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (list.length < MIN_PARTICIPANTS) {
+      throw new AppError(
+        400,
+        `Для публікації кімнати потрібно мінімум ${MIN_PARTICIPANTS} учасники`,
+      );
+    }
+
+    const updated = await tx.room.updateMany({
+      where: { id: room.id, status: RoomStatus.DRAFT },
+      data: { status: RoomStatus.OPEN },
+    });
+
+    if (updated.count === 0) {
+      throw new AppError(409, 'Кімнату вже опубліковано');
+    }
+
+    return list;
+  });
+
+  const emailResults = await Promise.allSettled(
+    participants.map((p) =>
+      emailService.sendRoomInvitation({
+        roomName: room.name,
+        budget: room.budget,
+        participantName: p.name,
+        participantEmail: p.email,
+        inviteToken: p.inviteToken,
+      }),
+    ),
+  );
+
+  const emailsSent = emailResults.filter((r) => r.status === 'fulfilled').length;
+  const emailsFailed = emailResults.length - emailsSent;
+
+  res.json({
+    status: RoomStatus.OPEN,
+    totalParticipants: participants.length,
+    emailsSent,
+    emailsFailed,
+  });
+});
+
+// 7. Підтвердження участі та заповнення/редагування власного побажання
+roomsRouter.patch('/:id/my-participation', async (req, res) => {
+  const user = getAuthenticatedUser(res);
+
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, status: true },
+  });
+
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+
+  const participant = await prisma.participant.findFirst({
+    where: {
+      roomId: room.id,
+      OR: [{ userId: user.id }, { email: user.email }],
+    },
+    select: { id: true, confirmedAt: true },
+  });
+
+  if (!participant) {
+    throw new AppError(403, 'Ви не є учасником цієї кімнати');
+  }
+
+  if (room.status === RoomStatus.DRAFT) {
+    throw new AppError(409, 'Кімната ще не опублікована');
+  }
+
+  if (room.status === RoomStatus.DRAWN) {
+    throw new AppError(409, 'Неможливо змінювати побажання після проведення розподілу');
+  }
+
+  const parsed = updateMyParticipationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    throw new AppError(
+      400,
+      'Помилка валідації побажання',
+      parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
+    );
+  }
+
+  const updated = await prisma.participant.update({
+    where: { id: participant.id },
+    data: {
+      userId: user.id,
+      status: ParticipantStatus.CONFIRMED,
+      confirmedAt: participant.confirmedAt ?? new Date(),
+      wishlist: parsed.data.wishlist,
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      imageUrl: true,
+      status: true,
+      wishlist: true,
+    },
+  });
+
+  res.json({
+    ...updated,
+    isMe: true,
+  });
+});
+
+// 8. Запуск розподілу (лише адмін, статус OPEN, всі учасники CONFIRMED)
+roomsRouter.post('/:id/draw', async (req, res) => {
+  const user = getAuthenticatedUser(res);
+
+  const room = await prisma.room.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, name: true, budget: true, adminId: true, status: true },
+  });
+
+  if (!room) {
+    throw new AppError(404, 'Кімнату не знайдено');
+  }
+  if (room.adminId !== user.id) {
+    throw new AppError(403, 'Лише адміністратор може запустити розподіл');
+  }
+  if (room.status === RoomStatus.DRAFT) {
+    throw new AppError(409, 'Спочатку опублікуйте кімнату та дочекайтеся підтверджень учасників');
+  }
+  if (room.status === RoomStatus.DRAWN) {
     throw new AppError(409, 'Розподіл у цій кімнаті вже проведено');
   }
 
-  const { pairs } = await prisma.$transaction(async (tx) => {
-    // Атомарно встановлюємо isDrawn = true, щоб уникнути race condition при подвійному кліку
+  const pairs = await prisma.$transaction(async (tx) => {
+    const participants = await tx.participant.findMany({
+      where: { roomId: room.id },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (participants.length < MIN_PARTICIPANTS) {
+      throw new AppError(
+        400,
+        `Для проведення розподілу потрібно мінімум ${MIN_PARTICIPANTS} учасники`,
+      );
+    }
+
+    const hasPending = participants.some((p) => p.status !== ParticipantStatus.CONFIRMED);
+    if (hasPending) {
+      throw new AppError(409, 'Почати розподіл можна лише коли всі учасники підтвердять участь');
+    }
+
     const locked = await tx.room.updateMany({
-      where: { id: authorizedRoom.id, isDrawn: false },
-      data: { isDrawn: true },
+      where: { id: room.id, status: RoomStatus.OPEN },
+      data: { status: RoomStatus.DRAWN },
     });
 
     if (locked.count === 0) {
       throw new AppError(409, 'Розподіл у цій кімнаті вже проведено');
     }
 
-    const participants = await tx.participant.findMany({
-      where: { roomId: authorizedRoom.id },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    // Якщо учасників < 3, DrawError відкотить транзакцію (isDrawn залишиться false)
     const generatedPairs = assignSecretSanta(participants);
 
     for (const { giver, receiver } of generatedPairs) {
@@ -180,41 +497,27 @@ roomsRouter.post('/:id/draw', requireRoomAdmin, async (_req, res) => {
       });
     }
 
-    return { pairs: generatedPairs };
+    return generatedPairs;
   });
 
-  // Відправляємо листи після успішного коміту в БД; збій одного листа не ламає процес
+  // Розсилаємо листи ЛИШЕ з посиланням на персональну сторінку (без імені підопічного)
   const emailResults = await Promise.allSettled(
-    pairs.map(({ giver, receiver }) =>
-      emailService.sendSantaAssignment({
-        roomName: authorizedRoom.name,
-        budget: authorizedRoom.budget,
-        giverName: giver.name,
-        giverEmail: giver.email,
-        receiverName: receiver.name,
-        receiverWishlist: receiver.wishlist,
+    pairs.map(({ giver }) =>
+      emailService.sendDrawReadyNotification({
+        roomName: room.name,
+        budget: room.budget,
+        participantName: giver.name,
+        participantEmail: giver.email,
         personalToken: giver.personalToken,
       }),
     ),
   );
 
-  let emailsSent = 0;
-  let emailsFailed = 0;
+  const emailsSent = emailResults.filter((r) => r.status === 'fulfilled').length;
+  const emailsFailed = emailResults.length - emailsSent;
 
-  for (const result of emailResults) {
-    if (result.status === 'fulfilled') {
-      emailsSent += 1;
-    } else {
-      emailsFailed += 1;
-      if (process.env.NODE_ENV !== 'test') {
-        console.error('Failed to send Santa email:', result.reason);
-      }
-    }
-  }
-
-  // Повертаємо лише агреговану статистику — жодних імен чи пар!
   res.json({
-    isDrawn: true,
+    status: RoomStatus.DRAWN,
     totalParticipants: pairs.length,
     emailsSent,
     emailsFailed,
