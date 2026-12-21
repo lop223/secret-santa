@@ -1,8 +1,10 @@
+import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError } from './lib/errors.js';
 import { assignmentsRouter } from './routes/assignments.routes.js';
+import { authRouter } from './routes/auth.routes.js';
 import { roomsRouter } from './routes/rooms.routes.js';
 import { DrawError } from './services/draw.service.js';
 
@@ -11,6 +13,7 @@ const __dirname = path.dirname(__filename);
 
 export const app = express();
 app.use(express.json());
+app.use(cookieParser());
 
 // Healthcheck endpoint
 app.get('/api/health', (_req, res) => {
@@ -18,6 +21,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // API маршрути
+app.use('/api/auth', authRouter);
 app.use('/api/rooms', roomsRouter);
 app.use('/api/assignments', assignmentsRouter);
 
