@@ -2,7 +2,9 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError } from './lib/errors.js';
+import { assignmentsRouter } from './routes/assignments.routes.js';
 import { roomsRouter } from './routes/rooms.routes.js';
+import { DrawError } from './services/draw.service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,8 +17,9 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'secret-santa-api' });
 });
 
-// Маршрути кімнат і учасників
+// API маршрути
 app.use('/api/rooms', roomsRouter);
+app.use('/api/assignments', assignmentsRouter);
 
 // 404 для неіснуючих API-маршрутів
 app.use('/api', (_req, res) => {
@@ -35,7 +38,11 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     return;
   }
 
-  // Fallback для race condition унікального індексу Prisma (P2002)
+  if (err instanceof DrawError) {
+    res.status(400).json({ error: err.message });
+    return;
+  }
+
   if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'P2002') {
     res.status(409).json({ error: 'Запис із такими унікальними даними вже існує' });
     return;
