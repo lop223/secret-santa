@@ -2,7 +2,7 @@ import { type NextFunction, type Request, type Response, Router } from 'express'
 import { RoomStatus } from '../generated/prisma/client.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { buildUploadPublicUrl, deleteUploadedFileByUrl, photoUpload } from '../lib/uploads.js';
+import { imageStorage, photoUpload } from '../lib/uploads.js';
 import { getAuthenticatedUser, requireAuth } from '../middleware/auth.js';
 
 export const uploadsRouter = Router({ mergeParams: true });
@@ -69,7 +69,7 @@ async function verifyParticipantBeforeUpload(
   next();
 }
 
-// 1. Завантаження / заміна фото кімнати: POST /api/rooms/:id/photo
+// POST /api/rooms/:id/photo
 uploadsRouter.post(
   '/:id/photo',
   requireAuth,
@@ -81,7 +81,7 @@ uploadsRouter.post(
     }
 
     const previousImageUrl = (res.locals as UploadTargetLocals).roomImageUrl;
-    const nextImageUrl = buildUploadPublicUrl(req.file.filename);
+    const nextImageUrl = await imageStorage.uploadPhoto(req.file.buffer, req.file.mimetype);
 
     try {
       const updated = await prisma.room.update({
@@ -93,16 +93,16 @@ uploadsRouter.post(
         },
       });
 
-      await deleteUploadedFileByUrl(previousImageUrl);
+      await imageStorage.deletePhotoByUrl(previousImageUrl);
       res.json(updated);
     } catch (err) {
-      await deleteUploadedFileByUrl(nextImageUrl);
+      await imageStorage.deletePhotoByUrl(nextImageUrl);
       throw err;
     }
   },
 );
 
-// 2. Завантаження / заміна фото учасника: POST /api/rooms/:id/participants/:participantId/photo
+// POST /api/rooms/:id/participants/:participantId/photo
 uploadsRouter.post(
   '/:id/participants/:participantId/photo',
   requireAuth,
@@ -115,7 +115,7 @@ uploadsRouter.post(
     }
 
     const previousImageUrl = (res.locals as UploadTargetLocals).participantImageUrl;
-    const nextImageUrl = buildUploadPublicUrl(req.file.filename);
+    const nextImageUrl = await imageStorage.uploadPhoto(req.file.buffer, req.file.mimetype);
 
     try {
       const updated = await prisma.participant.update({
@@ -127,10 +127,10 @@ uploadsRouter.post(
         },
       });
 
-      await deleteUploadedFileByUrl(previousImageUrl);
+      await imageStorage.deletePhotoByUrl(previousImageUrl);
       res.json(updated);
     } catch (err) {
-      await deleteUploadedFileByUrl(nextImageUrl);
+      await imageStorage.deletePhotoByUrl(nextImageUrl);
       throw err;
     }
   },
