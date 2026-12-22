@@ -160,22 +160,16 @@ export function drawRoom(roomId: string): Promise<DrawResult> {
   });
 }
 
-/* ============================================================================
- * Тимчасово збережений контракт для старої PersonalAssignmentPage (до Issue #18)
- * ========================================================================== */
-
-/** @deprecated Буде замінено в Issue #18 */
-export interface PersonalAssignment {
-  room: {
-    name: string;
-    budget: string | null;
-  };
-  participantName: string;
+export interface MyAssignmentItem {
+  roomId: string;
+  roomName: string;
+  roomBudget: string | null;
+  roomImageUrl: string | null;
   receiverName: string;
+  receiverImageUrl: string | null;
   receiverWishlist: string | null;
 }
 
-/** @deprecated Буде замінено в Issue #18 */
-export function getAssignment(personalToken: string): Promise<PersonalAssignment> {
-  return requestJson<PersonalAssignment>(`/api/assignments/${encodeURIComponent(personalToken)}`);
+export function getMyAssignments(): Promise<MyAssignmentItem[]> {
+  return requestJson<MyAssignmentItem[]>('/api/assignments');
 }

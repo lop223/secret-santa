@@ -7,19 +7,10 @@ import { CreateRoomPage } from './pages/CreateRoomPage';
 import { HomePage } from './pages/HomePage';
 import { InvitePage } from './pages/InvitePage';
 import { LoginPage } from './pages/LoginPage';
+import { MyAssignmentsPage } from './pages/MyAssignmentsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { PersonalAssignmentPage } from './pages/PersonalAssignmentPage';
 import { RoomPage } from './pages/RoomPage';
 import { RoomsListPage } from './pages/RoomsListPage';
-
-function ComingSoonSection({ title, description }: { title: string; description: string }) {
-  return (
-    <section className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-      <h1 className="text-2xl font-bold text-slate-900">{title}</h1>
-      <p className="mt-2 text-slate-600">{description}</p>
-    </section>
-  );
-}
 
 function AppShell() {
   const { user, logout } = useAuth();
@@ -36,22 +27,14 @@ function AppShell() {
         <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite/:inviteToken" element={<InvitePage />} />
+        <Route path="/my-assignments" element={<MyAssignmentsPage />} />
 
         <Route element={<ProtectedRoute />}>
           <Route path="/rooms" element={<RoomsListPage />} />
           <Route path="/rooms/new" element={<CreateRoomPage />} />
           <Route path="/rooms/:id" element={<RoomPage />} />
-          <Route
-            path="/my-assignments"
-            element={
-              <ComingSoonSection
-                title="Мої підопічні"
-                description="Усі ваші призначення по кімнатах будуть доступні тут після завершення Issue #18."
-              />
-            }
-          />
         </Route>
-        <Route path="/my-santa/:personalToken" element={<PersonalAssignmentPage />} />
+
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Layout>
