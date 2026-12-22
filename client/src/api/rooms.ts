@@ -26,9 +26,49 @@ export interface RoomCreated {
   createdAt: string;
 }
 
+export interface RoomParticipant {
+  id: string;
+  name: string;
+  imageUrl: string | null;
+  status: ParticipantStatus;
+  isMe: boolean;
+  email?: string;
+  wishlist?: string | null;
+}
+
+export interface RoomDetails {
+  id: string;
+  name: string;
+  budget: string | null;
+  imageUrl: string | null;
+  status: RoomStatus;
+  isAdmin: boolean;
+  createdAt: string;
+  participants: RoomParticipant[];
+}
+
+export interface PublishResult {
+  status: 'OPEN';
+  totalParticipants: number;
+  emailsSent: number;
+  emailsFailed: number;
+}
+
+export interface DrawResult {
+  status: 'DRAWN';
+  totalParticipants: number;
+  emailsSent: number;
+  emailsFailed: number;
+}
+
 export interface CreateRoomPayload {
   name: string;
   budget?: string;
+}
+
+export interface AddParticipantPayload {
+  name: string;
+  email: string;
 }
 
 export function getRooms(): Promise<RoomListItem[]> {
@@ -40,6 +80,10 @@ export function createRoom(payload: CreateRoomPayload): Promise<RoomCreated> {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function getRoom(roomId: string): Promise<RoomDetails> {
+  return requestJson<RoomDetails>(`/api/rooms/${encodeURIComponent(roomId)}`);
 }
 
 export function uploadRoomPhoto(
@@ -58,37 +102,67 @@ export function uploadRoomPhoto(
   );
 }
 
+export function addParticipant(
+  roomId: string,
+  payload: AddParticipantPayload,
+): Promise<RoomParticipant> {
+  return requestJson<RoomParticipant>(`/api/rooms/${encodeURIComponent(roomId)}/participants`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function uploadParticipantPhoto(
+  roomId: string,
+  participantId: string,
+  file: File,
+): Promise<{ id: string; imageUrl: string }> {
+  const formData = new FormData();
+  formData.append('photo', file);
+
+  return requestJson<{ id: string; imageUrl: string }>(
+    `/api/rooms/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(participantId)}/photo`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+}
+
+export function deleteParticipant(roomId: string, participantId: string): Promise<void> {
+  return requestJson<void>(
+    `/api/rooms/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(participantId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
+export function publishRoom(roomId: string): Promise<PublishResult> {
+  return requestJson<PublishResult>(`/api/rooms/${encodeURIComponent(roomId)}/publish`, {
+    method: 'POST',
+  });
+}
+
+export function updateMyParticipation(
+  roomId: string,
+  wishlist: string | null,
+): Promise<RoomParticipant> {
+  return requestJson<RoomParticipant>(`/api/rooms/${encodeURIComponent(roomId)}/my-participation`, {
+    method: 'PATCH',
+    body: JSON.stringify({ wishlist }),
+  });
+}
+
+export function drawRoom(roomId: string): Promise<DrawResult> {
+  return requestJson<DrawResult>(`/api/rooms/${encodeURIComponent(roomId)}/draw`, {
+    method: 'POST',
+  });
+}
+
 /* ============================================================================
- * Тимчасово збережені контракти для старих RoomPage та PersonalAssignmentPage
- * (будуть замінені в Issues #17 та #18)
+ * Тимчасово збережений контракт для старої PersonalAssignmentPage (до Issue #18)
  * ========================================================================== */
-
-/** @deprecated Буде замінено в Issue #17 */
-export interface Participant {
-  id: string;
-  name: string;
-  email: string;
-  wishlist: string | null;
-  createdAt: string;
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export interface RoomDetails {
-  id: string;
-  name: string;
-  budget: string | null;
-  isDrawn: boolean;
-  createdAt: string;
-  participants: Participant[];
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export interface DrawResult {
-  isDrawn: true;
-  totalParticipants: number;
-  emailsSent: number;
-  emailsFailed: number;
-}
 
 /** @deprecated Буде замінено в Issue #18 */
 export interface PersonalAssignment {
@@ -99,56 +173,6 @@ export interface PersonalAssignment {
   participantName: string;
   receiverName: string;
   receiverWishlist: string | null;
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export interface AddParticipantPayload {
-  name: string;
-  email: string;
-  wishlist?: string;
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export function getRoom(roomId: string, adminToken: string): Promise<RoomDetails> {
-  return requestJson<RoomDetails>(`/api/rooms/${encodeURIComponent(roomId)}`, {
-    headers: { 'x-admin-token': adminToken },
-  });
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export function addParticipant(
-  roomId: string,
-  adminToken: string,
-  payload: AddParticipantPayload,
-): Promise<Participant> {
-  return requestJson<Participant>(`/api/rooms/${encodeURIComponent(roomId)}/participants`, {
-    method: 'POST',
-    headers: { 'x-admin-token': adminToken },
-    body: JSON.stringify(payload),
-  });
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export function deleteParticipant(
-  roomId: string,
-  adminToken: string,
-  participantId: string,
-): Promise<void> {
-  return requestJson<void>(
-    `/api/rooms/${encodeURIComponent(roomId)}/participants/${encodeURIComponent(participantId)}`,
-    {
-      method: 'DELETE',
-      headers: { 'x-admin-token': adminToken },
-    },
-  );
-}
-
-/** @deprecated Буде замінено в Issue #17 */
-export function drawRoom(roomId: string, adminToken: string): Promise<DrawResult> {
-  return requestJson<DrawResult>(`/api/rooms/${encodeURIComponent(roomId)}/draw`, {
-    method: 'POST',
-    headers: { 'x-admin-token': adminToken },
-  });
 }
 
 /** @deprecated Буде замінено в Issue #18 */

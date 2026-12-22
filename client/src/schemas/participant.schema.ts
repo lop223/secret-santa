@@ -4,19 +4,22 @@ export const addParticipantSchema = z.object({
   name: z
     .string()
     .trim()
-    .min(1, { error: `Ім'я учасника є обов'язковим!` })
-    .max(100, { error: `Ім'я занадто довге (макс. 100 символів)!` }),
+    .min(1, { error: 'Імʼя учасника є обовʼязковим' })
+    .max(100, { error: 'Імʼя занадто довге (макс. 100 символів)' }),
   email: z
     .string()
     .trim()
     .toLowerCase()
-    .pipe(z.email({ error: 'Некоректний формат email!' })),
+    .pipe(z.email({ error: 'Некоректний формат email' })),
+});
+
+export const myParticipationSchema = z.object({
   wishlist: z
     .string()
     .trim()
     .max(500, { error: 'Побажання занадто довге (макс. 500 символів)' })
-    .optional()
-    .transform((val) => (val === '' ? undefined : val)),
+    .transform((val) => (val === '' ? null : val)),
 });
 
-export type addParticipantFormData = z.infer<typeof addParticipantSchema>;
+export type AddParticipantFormData = z.infer<typeof addParticipantSchema>;
+export type myParticipationFormData = z.infer<typeof myParticipationSchema>;
