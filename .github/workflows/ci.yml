@@ -6,19 +6,35 @@ on:
   push:
     branches: [main]
 
-# Скасовує попередній запуск CI для того ж PR, якщо ви запушили новий коміт
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # Вимикаємо встановлення локальних git-хуків Husky на CI-сервері
   HUSKY: 0
 
 jobs:
   verify:
     name: Lint, Typecheck, Test & Build
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: secret_santa_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/secret_santa_test
 
     steps:
       - name: Checkout repository

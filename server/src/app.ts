@@ -4,7 +4,6 @@ import multer from 'multer';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError } from './lib/errors.js';
-import { ensureUploadsDir } from './lib/uploads.js';
 import { assignmentsRouter } from './routes/assignments.routes.js';
 import { authRouter } from './routes/auth.routes.js';
 import { roomsRouter } from './routes/rooms.routes.js';
@@ -15,11 +14,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const app = express();
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(cookieParser());
-
-// Роздача завантажених зображень
-app.use('/uploads', express.static(ensureUploadsDir()));
 
 // Healthcheck endpoint
 app.get('/api/health', (_req, res) => {

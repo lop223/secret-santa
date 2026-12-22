@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { ParticipantStatus, RoomStatus } from '../generated/prisma/client.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
-import { deleteUploadedFileByUrl } from '../lib/uploads.js';
+import { imageStorage } from '../lib/uploads.js';
 import { getAuthenticatedUser, requireAuth } from '../middleware/auth.js';
 import { createRoomSchema } from '../schemas/room.schema.js';
 import {
@@ -299,7 +299,7 @@ roomsRouter.delete('/:id/participants/:participantId', async (req, res) => {
     where: { id: participant.id },
   });
 
-  await deleteUploadedFileByUrl(participant.imageUrl);
+  await imageStorage.deletePhotoByUrl(participant.imageUrl);
   res.status(204).send();
 });
 
