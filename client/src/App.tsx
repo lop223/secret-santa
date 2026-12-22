@@ -40,6 +40,7 @@ function AppShell() {
         <Route element={<ProtectedRoute />}>
           <Route path="/rooms" element={<RoomsListPage />} />
           <Route path="/rooms/new" element={<CreateRoomPage />} />
+          <Route path="/rooms/:id" element={<RoomPage />} />
           <Route
             path="/my-assignments"
             element={
@@ -50,8 +51,6 @@ function AppShell() {
             }
           />
         </Route>
-
-        <Route path="/rooms/:id" element={<RoomPage />} />
         <Route path="/my-santa/:personalToken" element={<PersonalAssignmentPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>

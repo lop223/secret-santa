@@ -1,210 +1,306 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
 import * as roomsApi from '../api/rooms';
-import { saveAdminToken } from '../lib/adminTokenStorage';
 import { RoomPage } from './RoomPage';
 
-function renderRoomPage(initialEntry: string) {
+function renderRoomPage(roomId = 'room-1') {
   return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
+    <MemoryRouter initialEntries={[`/rooms/${roomId}`]}>
       <Routes>
         <Route path="/rooms/:id" element={<RoomPage />} />
-        <Route path="/" element={<div>Головна</div>} />
+        <Route path="/rooms" element={<div>Список кімнат</div>} />
+        <Route path="/my-assignments" element={<div>Мої підопічні</div>} />
       </Routes>
     </MemoryRouter>,
   );
 }
 
-const sampleParticipants: roomsApi.Participant[] = [
+const baseParticipants: roomsApi.RoomParticipant[] = [
   {
     id: 'p1',
     name: 'Олег',
     email: 'oleg@example.com',
-    wishlist: 'Кава',
-    createdAt: '2026-12-21T10:00:00.000Z',
+    imageUrl: null,
+    status: 'PENDING',
+    isMe: false,
   },
   {
     id: 'p2',
     name: 'Анна',
     email: 'anna@example.com',
-    wishlist: null,
-    createdAt: '2026-12-21T10:01:00.000Z',
+    imageUrl: '/uploads/anna.png',
+    status: 'PENDING',
+    isMe: false,
   },
 ];
 
-describe('RoomPage', () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
+describe('RoomPage (v2)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('shows access error when adminToken is missing', () => {
-    const getSpy = vi.spyOn(roomsApi, 'getRoom');
-
-    renderRoomPage('/rooms/room-1');
-
-    expect(screen.getByRole('heading', { name: 'Немає доступу до кімнати' })).toBeInTheDocument();
-    expect(getSpy).not.toHaveBeenCalled();
-  });
-
-  it('shows error message when getRoom returns 403', async () => {
+  it('shows access denied or not found error when getRoom fails', async () => {
     vi.spyOn(roomsApi, 'getRoom').mockRejectedValue(
-      new ApiError(403, 'Невірний токен адміністратора'),
+      new ApiError(403, 'У вас немає доступу до цієї кімнати'),
     );
 
-    renderRoomPage('/rooms/room-1?token=bad-token');
+    renderRoomPage();
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Доступ заборонено');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'У вас немає доступу до цієї кімнати.',
+    );
   });
 
-  it('disables draw button when fewer than 3 participants exist and supports adding/deleting', async () => {
+  it('allows admin in DRAFT to upload photos, add 3rd participant, and publish room', async () => {
     const user = userEvent.setup();
 
     vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
       id: 'room-1',
       name: 'Офіс 2026',
       budget: '500 грн',
-      isDrawn: false,
-      createdAt: '2026-12-21T10:00:00.000Z',
-      participants: sampleParticipants,
+      imageUrl: null,
+      status: 'DRAFT',
+      isAdmin: true,
+      createdAt: '2026-12-22T10:00:00.000Z',
+      participants: baseParticipants,
     });
+
+    const uploadRoomSpy = vi
+      .spyOn(roomsApi, 'uploadRoomPhoto')
+      .mockResolvedValue({ id: 'room-1', imageUrl: '/uploads/room.png' });
 
     const addSpy = vi.spyOn(roomsApi, 'addParticipant').mockResolvedValue({
       id: 'p3',
       name: 'Іван',
       email: 'ivan@example.com',
-      wishlist: 'Шкарпетки',
-      createdAt: '2026-12-21T10:02:00.000Z',
+      imageUrl: null,
+      status: 'PENDING',
+      isMe: false,
     });
 
-    const deleteSpy = vi.spyOn(roomsApi, 'deleteParticipant').mockResolvedValue();
-
-    renderRoomPage('/rooms/room-1?token=valid-token');
-
-    expect(await screen.findByRole('heading', { name: 'Офіс 2026' })).toBeInTheDocument();
-    expect(screen.getByText(/Учасники \(2\)/)).toBeInTheDocument();
-
-    const drawBtn = screen.getByRole('button', { name: 'Запустити розподіл' });
-    expect(drawBtn).toBeDisabled();
-    expect(screen.getByText(/мінімум 3 учасники/i)).toBeInTheDocument();
-
-    // Валідація порожньої форми
-    await user.click(screen.getByRole('button', { name: 'Додати учасника' }));
-    expect(await screen.findByText(`Ім'я учасника є обов'язковим!`)).toBeInTheDocument();
-    expect(addSpy).not.toHaveBeenCalled();
-
-    // Додавання 3-го учасника
-    await user.type(screen.getByLabelText(/Імʼя/i), 'Іван');
-    await user.type(screen.getByLabelText(/Email/i), 'Ivan@Example.com');
-    await user.type(screen.getByLabelText(/Побажання/i), 'Шкарпетки');
-    await user.click(screen.getByRole('button', { name: 'Додати учасника' }));
-
-    await waitFor(() => {
-      expect(addSpy).toHaveBeenCalledWith('room-1', 'valid-token', {
-        name: 'Іван',
-        email: 'ivan@example.com',
-        wishlist: 'Шкарпетки',
-      });
-    });
-
-    expect(await screen.findByText(/Учасники \(3\)/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Запустити розподіл' })).toBeEnabled();
-
-    // Видалення 1-го учасника
-    const listItems = screen.getAllByRole('listitem');
-    const firstDeleteBtn = within(listItems[0]).getByRole('button', { name: 'Видалити' });
-    await user.click(firstDeleteBtn);
-
-    await waitFor(() => {
-      expect(deleteSpy).toHaveBeenCalledWith('room-1', 'valid-token', 'p1');
-    });
-    expect(await screen.findByText(/Учасники \(2\)/)).toBeInTheDocument();
-  });
-
-  it('displays server error on duplicate participant email', async () => {
-    const user = userEvent.setup();
-    saveAdminToken('room-1', 'saved-token');
-
-    vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
-      id: 'room-1',
-      name: 'Офіс 2026',
-      budget: null,
-      isDrawn: false,
-      createdAt: '2026-12-21T10:00:00.000Z',
-      participants: sampleParticipants,
-    });
-
-    vi.spyOn(roomsApi, 'addParticipant').mockRejectedValue(
-      new ApiError(409, 'Учасник із таким email вже доданий до цієї кімнати'),
-    );
-
-    renderRoomPage('/rooms/room-1');
-
-    await screen.findByRole('heading', { name: 'Офіс 2026' });
-
-    await user.type(screen.getByLabelText(/Імʼя/i), 'Олег 2');
-    await user.type(screen.getByLabelText(/Email/i), 'oleg@example.com');
-    await user.click(screen.getByRole('button', { name: 'Додати учасника' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Учасник із таким email вже доданий до цієї кімнати',
-    );
-  });
-
-  it('confirms and runs draw, then hides add form and delete buttons', async () => {
-    const user = userEvent.setup();
-
-    vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
-      id: 'room-1',
-      name: 'Друзі',
-      budget: '300 грн',
-      isDrawn: false,
-      createdAt: '2026-12-21T10:00:00.000Z',
-      participants: [
-        ...sampleParticipants,
-        {
-          id: 'p3',
-          name: 'Іван',
-          email: 'ivan@example.com',
-          wishlist: null,
-          createdAt: '2026-12-21T10:02:00.000Z',
-        },
-      ],
-    });
-
-    const drawSpy = vi.spyOn(roomsApi, 'drawRoom').mockResolvedValue({
-      isDrawn: true,
+    const publishSpy = vi.spyOn(roomsApi, 'publishRoom').mockResolvedValue({
+      status: 'OPEN',
       totalParticipants: 3,
       emailsSent: 3,
       emailsFailed: 0,
     });
 
-    renderRoomPage('/rooms/room-1?token=valid-token');
+    renderRoomPage();
+
+    expect(await screen.findByRole('heading', { name: 'Офіс 2026' })).toBeInTheDocument();
+    expect(screen.getByText('Адмін')).toBeInTheDocument();
+    expect(screen.getByText('Чернетка')).toBeInTheDocument();
+
+    // Обидві кнопки є, але заблоковані при 2 учасниках
+    expect(screen.getByRole('button', { name: 'Опублікувати кімнату' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Почати розподіл' })).toBeDisabled();
+
+    // Завантаження фото кімнати
+    const roomFile = new File(['png'], 'room.png', { type: 'image/png' });
+    await user.upload(screen.getByLabelText(/Додати фото кімнати/i), roomFile);
+    await waitFor(() => {
+      expect(uploadRoomSpy).toHaveBeenCalledWith('room-1', roomFile);
+    });
+    expect(await screen.findByAltText('Офіс 2026')).toHaveAttribute('src', '/uploads/room.png');
+
+    // Додавання 3-го учасника
+    await user.type(screen.getByLabelText(/Імʼя/i), 'Іван');
+    await user.type(screen.getByLabelText(/Email/i), 'Ivan@Example.com');
+    await user.click(screen.getByRole('button', { name: 'Додати учасника' }));
+
+    await waitFor(() => {
+      expect(addSpy).toHaveBeenCalledWith('room-1', {
+        name: 'Іван',
+        email: 'ivan@example.com',
+      });
+    });
+
+    // Тепер «Опублікувати кімнату» активна, а «Почати розподіл» все ще заблокована
+    const publishBtn = screen.getByRole('button', { name: 'Опублікувати кімнату' });
+    expect(publishBtn).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Почати розподіл' })).toBeDisabled();
+
+    await user.click(publishBtn);
+    expect(
+      screen.getByRole('dialog', { name: 'Підтвердження публікації кімнати' }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Так, опублікувати' }));
+
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith('room-1');
+    });
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Кімнату опубліковано!');
+    expect(screen.queryByRole('button', { name: 'Додати учасника' })).not.toBeInTheDocument();
+  });
+
+  it('allows admin in OPEN to delete pending participant and draw when all remaining are CONFIRMED', async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
+      id: 'room-1',
+      name: 'Друзі',
+      budget: null,
+      imageUrl: null,
+      status: 'OPEN',
+      isAdmin: true,
+      createdAt: '2026-12-22T10:00:00.000Z',
+      participants: [
+        {
+          id: 'p1',
+          name: 'Олег',
+          email: 'o@ex.com',
+          imageUrl: null,
+          status: 'CONFIRMED',
+          isMe: false,
+        },
+        {
+          id: 'p2',
+          name: 'Анна',
+          email: 'a@ex.com',
+          imageUrl: null,
+          status: 'CONFIRMED',
+          isMe: false,
+        },
+        {
+          id: 'p3',
+          name: 'Іван',
+          email: 'i@ex.com',
+          imageUrl: null,
+          status: 'CONFIRMED',
+          isMe: false,
+        },
+        {
+          id: 'p4',
+          name: 'Ледачий',
+          email: 'l@ex.com',
+          imageUrl: null,
+          status: 'PENDING',
+          isMe: false,
+        },
+      ],
+    });
+
+    const deleteSpy = vi.spyOn(roomsApi, 'deleteParticipant').mockResolvedValue();
+    const drawSpy = vi.spyOn(roomsApi, 'drawRoom').mockResolvedValue({
+      status: 'DRAWN',
+      totalParticipants: 3,
+      emailsSent: 3,
+      emailsFailed: 0,
+    });
+
+    renderRoomPage();
 
     await screen.findByRole('heading', { name: 'Друзі' });
 
-    await user.click(screen.getByRole('button', { name: 'Запустити розподіл' }));
-    expect(screen.getByRole('dialog', { name: 'Підтвердження розподілу' })).toBeInTheDocument();
+    // Поки p4 у статусі PENDING — розподіл заблоковано
+    expect(screen.getByRole('button', { name: 'Почати розподіл' })).toBeDisabled();
 
-    await user.click(screen.getByRole('button', { name: 'Так, провести розподіл' }));
+    // Видаляємо непідтвердженого учасника p4
+    const listItems = screen.getAllByRole('listitem');
+    await user.click(within(listItems[3]).getByRole('button', { name: 'Видалити' }));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith('room-1', 'p4');
+    });
+
+    // Тепер усі 3 підтверджені — розподіл розблоковано
+    const drawBtn = screen.getByRole('button', { name: 'Почати розподіл' });
+    expect(drawBtn).toBeEnabled();
+
+    await user.click(drawBtn);
+    await user.click(screen.getByRole('button', { name: 'Так, почати розподіл' }));
 
     await waitFor(() => {
-      expect(drawSpy).toHaveBeenCalledWith('room-1', 'valid-token');
+      expect(drawSpy).toHaveBeenCalledWith('room-1');
     });
 
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Розподіл завершено! Листи надіслано учасникам.',
     );
-    expect(screen.getByText(/Успішно надіслано: 3 із 3/)).toBeInTheDocument();
-
-    // Форма додавання та кнопки видалення приховані
-    expect(screen.queryByRole('button', { name: 'Додати учасника' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Видалити' })).not.toBeInTheDocument();
+  });
+
+  it('lets participant view members without admin controls and confirm/edit private wishlist', async () => {
+    const user = userEvent.setup();
+
+    vi.spyOn(roomsApi, 'getRoom').mockResolvedValue({
+      id: 'room-1',
+      name: 'Команда',
+      budget: '400 грн',
+      imageUrl: null,
+      status: 'OPEN',
+      isAdmin: false,
+      createdAt: '2026-12-22T10:00:00.000Z',
+      participants: [
+        {
+          id: 'p1',
+          name: 'Олег',
+          imageUrl: null,
+          status: 'CONFIRMED',
+          isMe: false,
+        },
+        {
+          id: 'p2',
+          name: 'Марія',
+          email: 'maria@example.com',
+          imageUrl: null,
+          status: 'PENDING',
+          isMe: true,
+          wishlist: null,
+        },
+      ],
+    });
+
+    const updateSpy = vi
+      .spyOn(roomsApi, 'updateMyParticipation')
+      .mockResolvedValueOnce({
+        id: 'p2',
+        name: 'Марія',
+        email: 'maria@example.com',
+        imageUrl: null,
+        status: 'CONFIRMED',
+        isMe: true,
+        wishlist: 'Чашка',
+      })
+      .mockResolvedValueOnce({
+        id: 'p2',
+        name: 'Марія',
+        email: 'maria@example.com',
+        imageUrl: null,
+        status: 'CONFIRMED',
+        isMe: true,
+        wishlist: 'Чашка та чай',
+      });
+
+    renderRoomPage();
+
+    expect(await screen.findByRole('heading', { name: 'Команда' })).toBeInTheDocument();
+
+    // Звичайний учасник не бачить кнопок адміна
+    expect(screen.queryByRole('button', { name: 'Опублікувати кімнату' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Почати розподіл' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Видалити' })).not.toBeInTheDocument();
+
+    // Підтвердження участі та збереження побажання
+    const wishlistInput = screen.getByLabelText('Моє побажання');
+    await user.type(wishlistInput, 'Чашка');
+    await user.click(screen.getByRole('button', { name: 'Підтвердити участь' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('room-1', 'Чашка');
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent('Участь підтверджено!');
+
+    // Редагування побажання після підтвердження
+    await user.type(screen.getByLabelText('Моє побажання'), ' та чай');
+    await user.click(screen.getByRole('button', { name: 'Оновити побажання' }));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith('room-1', 'Чашка та чай');
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent('Ваше побажання оновлено!');
   });
 });
