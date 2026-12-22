@@ -13,7 +13,7 @@ describe('App routing', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders header navigation and CreateRoomPage on root route', async () => {
+  it('renders header navigation and HomePage on root route', async () => {
     render(
       <MemoryRouter initialEntries={['/']}>
         <App />
@@ -21,10 +21,14 @@ describe('App routing', () => {
     );
 
     expect(screen.getByRole('navigation', { name: 'Головна навігація' })).toBeInTheDocument();
-    expect(await screen.findByRole('heading', { name: 'Створити кімнату' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', {
+        name: /Організуй «Таємного Санту» для друзів, сімʼї чи команди/i,
+      }),
+    ).toBeInTheDocument();
   });
 
-  it('redirects unauthenticated user from /rooms to /login', async () => {
+  it('redirects unauthenticated user from /rooms and /rooms/new to /login', async () => {
     render(
       <MemoryRouter initialEntries={['/rooms']}>
         <App />
