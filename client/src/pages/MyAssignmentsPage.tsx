@@ -1,5 +1,5 @@
 import { Eye, EyeOff, Gift, Sparkles } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import * as authApi from '../api/auth';
 import { ApiError } from '../api/client';
@@ -293,15 +293,20 @@ export function MyAssignmentsPage() {
 
   const urlToken = searchParams.get('token')?.trim() || null;
 
+  const handleAuthenticated = useCallback(
+    (roomId: string) => {
+      setHighlightedRoomId(roomId);
+      setSearchParams({}, { replace: true });
+    },
+    [setSearchParams],
+  );
+
   if (urlToken) {
     return (
       <TokenAutoLoginView
         key={urlToken}
         personalToken={urlToken}
-        onAuthenticated={(roomId) => {
-          setHighlightedRoomId(roomId);
-          setSearchParams({}, { replace: true });
-        }}
+        onAuthenticated={handleAuthenticated}
       />
     );
   }
