@@ -4,11 +4,13 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './context/authContext';
 import { AuthProvider } from './context/AuthProvider';
 import { CreateRoomPage } from './pages/CreateRoomPage';
+import { HomePage } from './pages/HomePage';
 import { InvitePage } from './pages/InvitePage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { PersonalAssignmentPage } from './pages/PersonalAssignmentPage';
 import { RoomPage } from './pages/RoomPage';
+import { RoomsListPage } from './pages/RoomsListPage';
 
 function ComingSoonSection({ title, description }: { title: string; description: string }) {
   return (
@@ -31,20 +33,13 @@ function AppShell() {
   return (
     <Layout userEmail={user?.email ?? null} onLogout={handleLogout}>
       <Routes>
-        <Route path="/" element={<CreateRoomPage />} />
+        <Route path="/" element={<HomePage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/invite/:inviteToken" element={<InvitePage />} />
 
         <Route element={<ProtectedRoute />}>
-          <Route
-            path="/rooms"
-            element={
-              <ComingSoonSection
-                title="Кімнати"
-                description="Список ваших кімнат та запрошень зʼявиться у наступному кроці (Issue #16)."
-              />
-            }
-          />
+          <Route path="/rooms" element={<RoomsListPage />} />
+          <Route path="/rooms/new" element={<CreateRoomPage />} />
           <Route
             path="/my-assignments"
             element={

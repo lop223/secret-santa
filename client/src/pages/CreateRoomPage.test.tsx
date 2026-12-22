@@ -1,17 +1,16 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
 import * as roomsApi from '../api/rooms';
-import { getAdminToken } from '../lib/adminTokenStorage';
 import { CreateRoomPage } from './CreateRoomPage';
 
 function renderCreateRoomPage() {
   return render(
-    <MemoryRouter initialEntries={['/']}>
+    <MemoryRouter initialEntries={['/rooms/new']}>
       <Routes>
-        <Route path="/" element={<CreateRoomPage />} />
+        <Route path="/rooms/new" element={<CreateRoomPage />} />
         <Route path="/rooms/:id" element={<div>Сторінка кімнати</div>} />
       </Routes>
     </MemoryRouter>,
@@ -19,10 +18,6 @@ function renderCreateRoomPage() {
 }
 
 describe('CreateRoomPage', () => {
-  beforeEach(() => {
-    localStorage.clear();
-  });
-
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -39,16 +34,17 @@ describe('CreateRoomPage', () => {
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it('submits valid room data, saves adminToken, and navigates to room page', async () => {
+  it('creates room without photo and redirects to room page', async () => {
     const user = userEvent.setup();
     const createSpy = vi.spyOn(roomsApi, 'createRoom').mockResolvedValue({
       id: 'room-123',
       name: 'Офіс 2026',
       budget: '500 грн',
-      isDrawn: false,
-      adminToken: 'secret-admin-token',
-      createdAt: '2026-12-21T10:00:00.000Z',
+      imageUrl: null,
+      status: 'DRAFT',
+      createdAt: '2026-12-22T10:00:00.000Z',
     });
+    const uploadSpy = vi.spyOn(roomsApi, 'uploadRoomPhoto');
 
     renderCreateRoomPage();
 
@@ -62,9 +58,36 @@ describe('CreateRoomPage', () => {
         budget: '500 грн',
       });
     });
-
+    expect(uploadSpy).not.toHaveBeenCalled();
     expect(await screen.findByText('Сторінка кімнати')).toBeInTheDocument();
-    expect(getAdminToken('room-123')).toBe('secret-admin-token');
+  });
+
+  it('uploads selected room photo after creating room', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(roomsApi, 'createRoom').mockResolvedValue({
+      id: 'room-456',
+      name: 'Команда',
+      budget: null,
+      imageUrl: null,
+      status: 'DRAFT',
+      createdAt: '2026-12-22T10:00:00.000Z',
+    });
+    const uploadSpy = vi.spyOn(roomsApi, 'uploadRoomPhoto').mockResolvedValue({
+      id: 'room-456',
+      imageUrl: '/uploads/room.png',
+    });
+
+    renderCreateRoomPage();
+
+    const file = new File(['png-bytes'], 'room.png', { type: 'image/png' });
+    await user.type(screen.getByLabelText(/Назва кімнати/i), 'Команда');
+    await user.upload(screen.getByLabelText(/Фото кімнати/i), file);
+    await user.click(screen.getByRole('button', { name: 'Створити кімнату' }));
+
+    await waitFor(() => {
+      expect(uploadSpy).toHaveBeenCalledWith('room-456', file);
+    });
+    expect(await screen.findByText('Сторінка кімнати')).toBeInTheDocument();
   });
 
   it('displays server error when API request fails', async () => {
