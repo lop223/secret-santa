@@ -270,12 +270,69 @@ export class EmailService {
   }
 }
 
+function parseFromAddress(from: string): { name?: string; email: string } {
+  const match = from.match(/^\s*(?:"?([^"]*?)"?\s*)?<([^>]+)>\s*$/);
+  if (match) {
+    const name = match[1]?.trim();
+    const email = match[2].trim();
+    return name ? { name, email } : { email };
+  }
+  return { email: from.trim() };
+}
+
+class BrevoHttpTransport implements EmailTransport {
+  private readonly apiKey: string;
+
+  constructor(apiKey: string) {
+    this.apiKey = apiKey;
+  }
+
+  async sendMail(mailOptions: SendMailOptions): Promise<unknown> {
+    const fromStr = typeof mailOptions.from === 'string' ? mailOptions.from : '';
+    const sender = parseFromAddress(fromStr);
+    const toEmail = typeof mailOptions.to === 'string' ? mailOptions.to : '';
+
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': this.apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender,
+        to: [{ email: toEmail }],
+        subject: mailOptions.subject,
+        htmlContent: typeof mailOptions.html === 'string' ? mailOptions.html : undefined,
+        textContent: typeof mailOptions.text === 'string' ? mailOptions.text : undefined,
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => response.statusText);
+      throw new Error(`Brevo API error (${response.status}): ${errorText}`);
+    }
+
+    return response.json();
+  }
+}
+
 export function createEmailService(env: NodeJS.ProcessEnv = process.env): EmailService {
   const from = env.EMAIL_FROM || 'Таємний Санта <no-reply@secret-santa.local>';
   const appBaseUrl = env.APP_BASE_URL || 'http://localhost:5173';
+  const brevoApiKey = env.BREVO_API_KEY?.trim();
   const smtpHost = env.SMTP_HOST?.trim();
 
-  if (smtpHost) {
+  if (brevoApiKey && env.NODE_ENV !== 'test') {
+    return new EmailService({
+      transport: new BrevoHttpTransport(brevoApiKey),
+      from,
+      appBaseUrl,
+      logPreview: false,
+    });
+  }
+
+  if (smtpHost && env.NODE_ENV !== 'test') {
     const port = Number(env.SMTP_PORT) || 587;
     const secure = env.SMTP_SECURE === 'true';
     const user = env.SMTP_USER?.trim();
